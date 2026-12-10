@@ -197,6 +197,67 @@ app.MapPost("/api/auth/login", handleLogin);
 app.MapPost("/login", handleLogin);
 
 // ----------------------------------------------------------------
+// Verify Token Handler (for API Gateway)
+// ----------------------------------------------------------------
+app.MapGet("/api/auth/verify", async (HttpContext ctx, IHttpClientFactory factory) =>
+{
+    var authHeader = ctx.Request.Headers.Authorization.FirstOrDefault();
+    if (string.IsNullOrWhiteSpace(authHeader) || !authHeader.StartsWith("Bearer ", StringComparison.OrdinalIgnoreCase))
+        return Results.Json(new { success = false, message = "Missing or invalid Authorization header" }, statusCode: 401);
+
+    var token = authHeader["Bearer ".Length..].Trim();
+    var http = factory.CreateClient();
+
+    var authReq = new HttpRequestMessage(HttpMethod.Get, $"{supabaseUrl}/auth/v1/user");
+    authReq.Headers.Add("apikey", anonKey);
+    authReq.Headers.Add("Authorization", $"Bearer {token}");
+
+    HttpResponseMessage authResp;
+    try
+    {
+        authResp = await http.SendAsync(authReq);
+    }
+    catch (Exception ex)
+    {
+        return Results.Problem($"Auth service error: {ex.Message}");
+    }
+
+    if (!authResp.IsSuccessStatusCode)
+        return Results.Json(new { success = false, message = "Invalid or expired token" }, statusCode: 401);
+
+    var authUser = JsonSerializer.Deserialize<SupabaseAuthUser>(await authResp.Content.ReadAsStringAsync(), jsonOpts);
+    if (authUser is null || string.IsNullOrEmpty(authUser.Id))
+        return Results.Json(new { success = false, message = "Invalid token user" }, statusCode: 401);
+
+    var userReq = new HttpRequestMessage(HttpMethod.Get,
+        $"{supabaseUrl}/rest/v1/platform_users?auth_user_id=eq.{authUser.Id}&select=*");
+    userReq.Headers.Add("apikey", serviceRoleKey);
+    userReq.Headers.Add("Authorization", $"Bearer {serviceRoleKey}");
+
+    var userResp = await http.SendAsync(userReq);
+    if (!userResp.IsSuccessStatusCode)
+        return Results.Json(new { success = false, message = "User profile not found" }, statusCode: 404);
+
+    var users = JsonSerializer.Deserialize<PlatformUser[]>(await userResp.Content.ReadAsStringAsync(), jsonOpts);
+    if (users is null || users.Length == 0)
+        return Results.Json(new { success = false, message = "User profile not found" }, statusCode: 403);
+
+    var platformUser = users[0];
+    if (platformUser.Status != "active")
+        return Results.Json(new { success = false, message = $"Account is {platformUser.Status}" }, statusCode: 403);
+
+    return Results.Ok(new
+    {
+        success = true,
+        user_id = platformUser.Id,
+        auth_user_id = platformUser.AuthUserId,
+        role = platformUser.Role,
+        email = platformUser.Email,
+        full_name = platformUser.FullName
+    });
+});
+
+// ----------------------------------------------------------------
 // Register Handler
 // ----------------------------------------------------------------
 var handleRegister = async (HttpContext ctx, IHttpClientFactory factory) =>

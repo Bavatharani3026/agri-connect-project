@@ -78,6 +78,51 @@ const createServiceProxy = (target, name) =>
     }
   });
 
+// Auth verification middleware for protected service routes
+const authenticateUser = async (req, res, next) => {
+  // Allow health check without auth
+  if (req.path === '/health') return next();
+
+  const authHeader = req.headers.authorization;
+  if (!authHeader || !authHeader.startsWith('Bearer ')) {
+    return res.status(401).json({ success: false, message: 'Missing Authorization token' });
+  }
+
+  try {
+    const adminUrl = process.env.ADMIN_SERVICE_URL || 'http://localhost:5001';
+    const verifyRes = await fetch(`${adminUrl}/api/auth/verify`, {
+      method: 'GET',
+      headers: { Authorization: authHeader }
+    });
+
+    const text = await verifyRes.text();
+    let data;
+    try {
+      data = text ? JSON.parse(text) : null;
+    } catch {
+      console.error(`[Gateway Auth] Non-JSON response from Admin Service (${verifyRes.status}):`, text);
+      return res.status(502).json({ success: false, message: `Admin Service error (${verifyRes.status})` });
+    }
+
+    if (!data) {
+      console.error(`[Gateway Auth] Empty response from Admin Service (${verifyRes.status}). Make sure Admin Service is restarted.`);
+      return res.status(502).json({ success: false, message: `Admin Service returned empty ${verifyRes.status}. Restart Admin Service.` });
+    }
+
+    if (!verifyRes.ok || !data.success) {
+      return res.status(verifyRes.status).json(data);
+    }
+
+    // Forward authenticated user identity & role to downstream microservices
+    req.headers['x-user-id'] = data.user_id;
+    req.headers['x-user-role'] = data.role;
+    next();
+  } catch (err) {
+    console.error('[Gateway Auth] Failed to verify token with Admin Service:', err.message);
+    return res.status(502).json({ success: false, message: 'Auth verification failed' });
+  }
+};
+
 // Routes
 // 1. Auth routes -> Admin Service (:5001)
 app.use('/api/auth', createServiceProxy(process.env.ADMIN_SERVICE_URL || 'http://localhost:5001', 'Admin Service'));
@@ -85,10 +130,10 @@ app.use('/api/auth', createServiceProxy(process.env.ADMIN_SERVICE_URL || 'http:/
 // 2. Admin routes -> Admin Service (:5001)
 app.use('/api/admin', createServiceProxy(process.env.ADMIN_SERVICE_URL || 'http://localhost:5001', 'Admin Service'));
 
-// 3. Other services
-app.use('/api/farmers', createServiceProxy(process.env.FARMER_SERVICE_URL || 'http://localhost:5002', 'Farmer Service'));
-app.use('/api/officers', createServiceProxy(process.env.OFFICER_SERVICE_URL || 'http://localhost:5003', 'Officer Service'));
-app.use('/api/suppliers', createServiceProxy(process.env.SUPPLIER_SERVICE_URL || 'http://localhost:5004', 'Supplier Service'));
+// 3. Protected microservice routes (authenticated via Admin Service, forwards x-user-id & x-user-role)
+app.use('/api/farmers', authenticateUser, createServiceProxy(process.env.FARMER_SERVICE_URL || 'http://localhost:5002', 'Farmer Service'));
+app.use('/api/officers', authenticateUser, createServiceProxy(process.env.OFFICER_SERVICE_URL || 'http://localhost:5003', 'Officer Service'));
+app.use('/api/suppliers', authenticateUser, createServiceProxy(process.env.SUPPLIER_SERVICE_URL || 'http://localhost:5004', 'Supplier Service'));
 
 // 404 Handler
 app.use((req, res) => {
