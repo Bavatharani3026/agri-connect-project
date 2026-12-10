@@ -45,6 +45,40 @@ var serviceRoleKey = Environment.GetEnvironmentVariable("SUPABASE_SERVICE_ROLE_K
 
 var jsonOpts = new JsonSerializerOptions { PropertyNameCaseInsensitive = true };
 
+// Helper: Resolve farmer_profiles.id for authenticated user_id (creates minimal profile if needed)
+async Task<(string? farmerId, string? error)> GetOrCreateFarmerIdAsync(HttpClient http, string userId)
+{
+    var getReq = new HttpRequestMessage(HttpMethod.Get,
+        $"{supabaseUrl}/rest/v1/farmer_profiles?user_id=eq.{userId}&select=id");
+    getReq.Headers.Add("apikey", serviceRoleKey);
+    getReq.Headers.Add("Authorization", $"Bearer {serviceRoleKey}");
+
+    var getResp = await http.SendAsync(getReq);
+    var getBody = await getResp.Content.ReadAsStringAsync();
+    if (!getResp.IsSuccessStatusCode)
+        return (null, getBody);
+
+    var existing = JsonSerializer.Deserialize<FarmerProfile[]>(getBody, jsonOpts);
+    if (existing is { Length: > 0 } && !string.IsNullOrEmpty(existing[0].Id))
+        return (existing[0].Id, null);
+
+    var createReq = new HttpRequestMessage(HttpMethod.Post, $"{supabaseUrl}/rest/v1/farmer_profiles")
+    {
+        Content = new StringContent(JsonSerializer.Serialize(new { user_id = userId }), Encoding.UTF8, "application/json")
+    };
+    createReq.Headers.Add("apikey", serviceRoleKey);
+    createReq.Headers.Add("Authorization", $"Bearer {serviceRoleKey}");
+    createReq.Headers.Add("Prefer", "return=representation");
+
+    var createResp = await http.SendAsync(createReq);
+    var createBody = await createResp.Content.ReadAsStringAsync();
+    if (!createResp.IsSuccessStatusCode)
+        return (null, createBody);
+
+    var created = JsonSerializer.Deserialize<FarmerProfile[]>(createBody, jsonOpts);
+    return (created?.FirstOrDefault()?.Id, null);
+}
+
 // ----------------------------------------------------------------
 // Health endpoints
 // ----------------------------------------------------------------
@@ -63,7 +97,7 @@ app.MapGet("/api/farmers/health", () => Results.Ok(new
 }));
 
 // ----------------------------------------------------------------
-// GET /api/farmers/profile — Fetch authenticated farmer's profile
+// Profile endpoints
 // ----------------------------------------------------------------
 app.MapGet("/api/farmers/profile", async (HttpContext ctx, IHttpClientFactory factory) =>
 {
@@ -84,16 +118,9 @@ app.MapGet("/api/farmers/profile", async (HttpContext ctx, IHttpClientFactory fa
         return Results.Json(new { success = false, message = $"Database error: {body}" }, statusCode: (int)resp.StatusCode);
 
     var profiles = JsonSerializer.Deserialize<FarmerProfile[]>(body, jsonOpts);
-    return Results.Ok(new
-    {
-        success = true,
-        profile = profiles?.FirstOrDefault()
-    });
+    return Results.Ok(new { success = true, profile = profiles?.FirstOrDefault() });
 });
 
-// ----------------------------------------------------------------
-// PUT /api/farmers/profile — Create or update farmer profile
-// ----------------------------------------------------------------
 app.MapPut("/api/farmers/profile", async (HttpContext ctx, IHttpClientFactory factory) =>
 {
     var userId = ctx.Request.Headers["x-user-id"].FirstOrDefault();
@@ -129,16 +156,326 @@ app.MapPut("/api/farmers/profile", async (HttpContext ctx, IHttpClientFactory fa
         return Results.Json(new { success = false, message = $"Failed to save profile: {body}" }, statusCode: (int)resp.StatusCode);
 
     var saved = JsonSerializer.Deserialize<FarmerProfile[]>(body, jsonOpts);
-    return Results.Ok(new
+    return Results.Ok(new { success = true, message = "Farmer profile updated", profile = saved?.FirstOrDefault() });
+});
+
+// ----------------------------------------------------------------
+// Supply Requests endpoints
+// ----------------------------------------------------------------
+app.MapGet("/api/farmers/all-supply-requests", async (IHttpClientFactory factory) =>
+{
+    var http = factory.CreateClient();
+    var req = new HttpRequestMessage(HttpMethod.Get,
+        $"{supabaseUrl}/rest/v1/supply_requests?status=neq.cancelled&order=created_at.desc&select=*");
+    req.Headers.Add("apikey", serviceRoleKey);
+    req.Headers.Add("Authorization", $"Bearer {serviceRoleKey}");
+
+    var resp = await http.SendAsync(req);
+    var body = await resp.Content.ReadAsStringAsync();
+    if (!resp.IsSuccessStatusCode)
+        return Results.Json(new { success = false, message = $"Database error: {body}" }, statusCode: (int)resp.StatusCode);
+
+    var items = JsonSerializer.Deserialize<SupplyRequest[]>(body, jsonOpts);
+    return Results.Ok(new { success = true, requests = items ?? [] });
+});
+
+app.MapGet("/api/farmers/supply-requests", async (HttpContext ctx, IHttpClientFactory factory) =>
+{
+    var userId = ctx.Request.Headers["x-user-id"].FirstOrDefault();
+    if (string.IsNullOrWhiteSpace(userId))
+        return Results.Json(new { success = false, message = "Missing authenticated user ID" }, statusCode: 401);
+
+    var http = factory.CreateClient();
+    var (farmerId, err) = await GetOrCreateFarmerIdAsync(http, userId);
+    if (farmerId is null)
+        return Results.Json(new { success = false, message = $"Farmer profile error: {err}" }, statusCode: 500);
+
+    var req = new HttpRequestMessage(HttpMethod.Get,
+        $"{supabaseUrl}/rest/v1/supply_requests?farmer_id=eq.{farmerId}&order=created_at.desc&select=*");
+    req.Headers.Add("apikey", serviceRoleKey);
+    req.Headers.Add("Authorization", $"Bearer {serviceRoleKey}");
+
+    var resp = await http.SendAsync(req);
+    var body = await resp.Content.ReadAsStringAsync();
+    if (!resp.IsSuccessStatusCode)
+        return Results.Json(new { success = false, message = $"Database error: {body}" }, statusCode: (int)resp.StatusCode);
+
+    var items = JsonSerializer.Deserialize<SupplyRequest[]>(body, jsonOpts);
+    return Results.Ok(new { success = true, requests = items ?? [] });
+});
+
+app.MapPost("/api/farmers/supply-requests", async (HttpContext ctx, IHttpClientFactory factory) =>
+{
+    var userId = ctx.Request.Headers["x-user-id"].FirstOrDefault();
+    if (string.IsNullOrWhiteSpace(userId))
+        return Results.Json(new { success = false, message = "Missing authenticated user ID" }, statusCode: 401);
+
+    var input = await JsonSerializer.DeserializeAsync<SupplyRequestInput>(ctx.Request.Body, jsonOpts);
+    if (input is null)
+        return Results.BadRequest(new { success = false, message = "Invalid request body" });
+
+    var http = factory.CreateClient();
+    var (farmerId, err) = await GetOrCreateFarmerIdAsync(http, userId);
+    if (farmerId is null)
+        return Results.Json(new { success = false, message = $"Farmer profile error: {err}" }, statusCode: 500);
+
+    var payload = JsonSerializer.Serialize(new
     {
-        success = true,
-        message = "Farmer profile updated",
-        profile = saved?.FirstOrDefault()
+        farmer_id = farmerId,
+        item_name = input.ItemName,
+        category = input.Category,
+        quantity = input.Quantity,
+        quantity_unit = input.QuantityUnit,
+        delivery_location = input.DeliveryLocation,
+        preferred_date = input.PreferredDate,
+        description = input.Description,
+        status = "pending"
     });
+
+    var req = new HttpRequestMessage(HttpMethod.Post, $"{supabaseUrl}/rest/v1/supply_requests")
+    {
+        Content = new StringContent(payload, Encoding.UTF8, "application/json")
+    };
+    req.Headers.Add("apikey", serviceRoleKey);
+    req.Headers.Add("Authorization", $"Bearer {serviceRoleKey}");
+    req.Headers.Add("Prefer", "return=representation");
+
+    var resp = await http.SendAsync(req);
+    var body = await resp.Content.ReadAsStringAsync();
+    if (!resp.IsSuccessStatusCode)
+        return Results.Json(new { success = false, message = $"Failed to create request: {body}" }, statusCode: (int)resp.StatusCode);
+
+    var created = JsonSerializer.Deserialize<SupplyRequest[]>(body, jsonOpts);
+    return Results.Ok(new { success = true, request = created?.FirstOrDefault() });
+});
+
+app.MapPut("/api/farmers/supply-requests/{id}", async (string id, HttpContext ctx, IHttpClientFactory factory) =>
+{
+    var userId = ctx.Request.Headers["x-user-id"].FirstOrDefault();
+    if (string.IsNullOrWhiteSpace(userId))
+        return Results.Json(new { success = false, message = "Missing authenticated user ID" }, statusCode: 401);
+
+    var input = await JsonSerializer.DeserializeAsync<SupplyRequestInput>(ctx.Request.Body, jsonOpts);
+    if (input is null)
+        return Results.BadRequest(new { success = false, message = "Invalid request body" });
+
+    var http = factory.CreateClient();
+    var (farmerId, err) = await GetOrCreateFarmerIdAsync(http, userId);
+    if (farmerId is null)
+        return Results.Json(new { success = false, message = $"Farmer profile error: {err}" }, statusCode: 500);
+
+    var payload = JsonSerializer.Serialize(new
+    {
+        item_name = input.ItemName,
+        category = input.Category,
+        quantity = input.Quantity,
+        quantity_unit = input.QuantityUnit,
+        delivery_location = input.DeliveryLocation,
+        preferred_date = input.PreferredDate,
+        description = input.Description
+    });
+
+    var req = new HttpRequestMessage(HttpMethod.Patch,
+        $"{supabaseUrl}/rest/v1/supply_requests?id=eq.{id}&farmer_id=eq.{farmerId}&status=eq.pending")
+    {
+        Content = new StringContent(payload, Encoding.UTF8, "application/json")
+    };
+    req.Headers.Add("apikey", serviceRoleKey);
+    req.Headers.Add("Authorization", $"Bearer {serviceRoleKey}");
+    req.Headers.Add("Prefer", "return=representation");
+
+    var resp = await http.SendAsync(req);
+    var body = await resp.Content.ReadAsStringAsync();
+    if (!resp.IsSuccessStatusCode)
+        return Results.Json(new { success = false, message = $"Failed to update request: {body}" }, statusCode: (int)resp.StatusCode);
+
+    var updated = JsonSerializer.Deserialize<SupplyRequest[]>(body, jsonOpts);
+    return Results.Ok(new { success = true, request = updated?.FirstOrDefault() });
+});
+
+app.MapPost("/api/farmers/supply-requests/{id}/cancel", async (string id, HttpContext ctx, IHttpClientFactory factory) =>
+{
+    var userId = ctx.Request.Headers["x-user-id"].FirstOrDefault();
+    if (string.IsNullOrWhiteSpace(userId))
+        return Results.Json(new { success = false, message = "Missing authenticated user ID" }, statusCode: 401);
+
+    var http = factory.CreateClient();
+    var (farmerId, err) = await GetOrCreateFarmerIdAsync(http, userId);
+    if (farmerId is null)
+        return Results.Json(new { success = false, message = $"Farmer profile error: {err}" }, statusCode: 500);
+
+    var payload = JsonSerializer.Serialize(new { status = "cancelled" });
+    var req = new HttpRequestMessage(HttpMethod.Patch,
+        $"{supabaseUrl}/rest/v1/supply_requests?id=eq.{id}&farmer_id=eq.{farmerId}")
+    {
+        Content = new StringContent(payload, Encoding.UTF8, "application/json")
+    };
+    req.Headers.Add("apikey", serviceRoleKey);
+    req.Headers.Add("Authorization", $"Bearer {serviceRoleKey}");
+    req.Headers.Add("Prefer", "return=representation");
+
+    var resp = await http.SendAsync(req);
+    var body = await resp.Content.ReadAsStringAsync();
+    if (!resp.IsSuccessStatusCode)
+        return Results.Json(new { success = false, message = $"Failed to cancel request: {body}" }, statusCode: (int)resp.StatusCode);
+
+    var updated = JsonSerializer.Deserialize<SupplyRequest[]>(body, jsonOpts);
+    return Results.Ok(new { success = true, request = updated?.FirstOrDefault() });
+});
+
+// ----------------------------------------------------------------
+// Crop Listings endpoints
+// ----------------------------------------------------------------
+app.MapGet("/api/farmers/crop-listings", async (HttpContext ctx, IHttpClientFactory factory) =>
+{
+    var userId = ctx.Request.Headers["x-user-id"].FirstOrDefault();
+    if (string.IsNullOrWhiteSpace(userId))
+        return Results.Json(new { success = false, message = "Missing authenticated user ID" }, statusCode: 401);
+
+    var http = factory.CreateClient();
+    var (farmerId, err) = await GetOrCreateFarmerIdAsync(http, userId);
+    if (farmerId is null)
+        return Results.Json(new { success = false, message = $"Farmer profile error: {err}" }, statusCode: 500);
+
+    var req = new HttpRequestMessage(HttpMethod.Get,
+        $"{supabaseUrl}/rest/v1/crop_listings?farmer_id=eq.{farmerId}&order=created_at.desc&select=*");
+    req.Headers.Add("apikey", serviceRoleKey);
+    req.Headers.Add("Authorization", $"Bearer {serviceRoleKey}");
+
+    var resp = await http.SendAsync(req);
+    var body = await resp.Content.ReadAsStringAsync();
+    if (!resp.IsSuccessStatusCode)
+        return Results.Json(new { success = false, message = $"Database error: {body}" }, statusCode: (int)resp.StatusCode);
+
+    var items = JsonSerializer.Deserialize<CropListing[]>(body, jsonOpts);
+    return Results.Ok(new { success = true, listings = items ?? [] });
+});
+
+app.MapPost("/api/farmers/crop-listings", async (HttpContext ctx, IHttpClientFactory factory) =>
+{
+    var userId = ctx.Request.Headers["x-user-id"].FirstOrDefault();
+    if (string.IsNullOrWhiteSpace(userId))
+        return Results.Json(new { success = false, message = "Missing authenticated user ID" }, statusCode: 401);
+
+    var input = await JsonSerializer.DeserializeAsync<CropListingInput>(ctx.Request.Body, jsonOpts);
+    if (input is null)
+        return Results.BadRequest(new { success = false, message = "Invalid request body" });
+
+    var http = factory.CreateClient();
+    var (farmerId, err) = await GetOrCreateFarmerIdAsync(http, userId);
+    if (farmerId is null)
+        return Results.Json(new { success = false, message = $"Farmer profile error: {err}" }, statusCode: 500);
+
+    var payload = JsonSerializer.Serialize(new
+    {
+        farmer_id = farmerId,
+        crop_name = input.CropName,
+        category = input.Category,
+        variety = input.Variety,
+        quantity = input.Quantity,
+        quantity_unit = input.QuantityUnit,
+        price_per_unit = input.PricePerUnit,
+        harvest_date = string.IsNullOrWhiteSpace(input.HarvestDate) ? null : input.HarvestDate,
+        location = input.Location,
+        description = input.Description,
+        image_url = input.ImageUrl,
+        status = string.IsNullOrWhiteSpace(input.Status) ? "available" : input.Status
+    });
+
+    var req = new HttpRequestMessage(HttpMethod.Post, $"{supabaseUrl}/rest/v1/crop_listings")
+    {
+        Content = new StringContent(payload, Encoding.UTF8, "application/json")
+    };
+    req.Headers.Add("apikey", serviceRoleKey);
+    req.Headers.Add("Authorization", $"Bearer {serviceRoleKey}");
+    req.Headers.Add("Prefer", "return=representation");
+
+    var resp = await http.SendAsync(req);
+    var body = await resp.Content.ReadAsStringAsync();
+    if (!resp.IsSuccessStatusCode)
+        return Results.Json(new { success = false, message = $"Failed to create listing: {body}" }, statusCode: (int)resp.StatusCode);
+
+    var created = JsonSerializer.Deserialize<CropListing[]>(body, jsonOpts);
+    return Results.Ok(new { success = true, listing = created?.FirstOrDefault() });
+});
+
+app.MapPut("/api/farmers/crop-listings/{id}", async (string id, HttpContext ctx, IHttpClientFactory factory) =>
+{
+    var userId = ctx.Request.Headers["x-user-id"].FirstOrDefault();
+    if (string.IsNullOrWhiteSpace(userId))
+        return Results.Json(new { success = false, message = "Missing authenticated user ID" }, statusCode: 401);
+
+    var input = await JsonSerializer.DeserializeAsync<CropListingInput>(ctx.Request.Body, jsonOpts);
+    if (input is null)
+        return Results.BadRequest(new { success = false, message = "Invalid request body" });
+
+    var http = factory.CreateClient();
+    var (farmerId, err) = await GetOrCreateFarmerIdAsync(http, userId);
+    if (farmerId is null)
+        return Results.Json(new { success = false, message = $"Farmer profile error: {err}" }, statusCode: 500);
+
+    var payload = JsonSerializer.Serialize(new
+    {
+        crop_name = input.CropName,
+        category = input.Category,
+        variety = input.Variety,
+        quantity = input.Quantity,
+        quantity_unit = input.QuantityUnit,
+        price_per_unit = input.PricePerUnit,
+        harvest_date = string.IsNullOrWhiteSpace(input.HarvestDate) ? null : input.HarvestDate,
+        location = input.Location,
+        description = input.Description,
+        image_url = input.ImageUrl,
+        status = string.IsNullOrWhiteSpace(input.Status) ? "available" : input.Status
+    });
+
+    var req = new HttpRequestMessage(HttpMethod.Patch,
+        $"{supabaseUrl}/rest/v1/crop_listings?id=eq.{id}&farmer_id=eq.{farmerId}")
+    {
+        Content = new StringContent(payload, Encoding.UTF8, "application/json")
+    };
+    req.Headers.Add("apikey", serviceRoleKey);
+    req.Headers.Add("Authorization", $"Bearer {serviceRoleKey}");
+    req.Headers.Add("Prefer", "return=representation");
+
+    var resp = await http.SendAsync(req);
+    var body = await resp.Content.ReadAsStringAsync();
+    if (!resp.IsSuccessStatusCode)
+        return Results.Json(new { success = false, message = $"Failed to update listing: {body}" }, statusCode: (int)resp.StatusCode);
+
+    var updated = JsonSerializer.Deserialize<CropListing[]>(body, jsonOpts);
+    return Results.Ok(new { success = true, listing = updated?.FirstOrDefault() });
+});
+
+app.MapDelete("/api/farmers/crop-listings/{id}", async (string id, HttpContext ctx, IHttpClientFactory factory) =>
+{
+    var userId = ctx.Request.Headers["x-user-id"].FirstOrDefault();
+    if (string.IsNullOrWhiteSpace(userId))
+        return Results.Json(new { success = false, message = "Missing authenticated user ID" }, statusCode: 401);
+
+    var http = factory.CreateClient();
+    var (farmerId, err) = await GetOrCreateFarmerIdAsync(http, userId);
+    if (farmerId is null)
+        return Results.Json(new { success = false, message = $"Farmer profile error: {err}" }, statusCode: 500);
+
+    var req = new HttpRequestMessage(HttpMethod.Delete,
+        $"{supabaseUrl}/rest/v1/crop_listings?id=eq.{id}&farmer_id=eq.{farmerId}");
+    req.Headers.Add("apikey", serviceRoleKey);
+    req.Headers.Add("Authorization", $"Bearer {serviceRoleKey}");
+
+    var resp = await http.SendAsync(req);
+    var body = await resp.Content.ReadAsStringAsync();
+    if (!resp.IsSuccessStatusCode)
+        return Results.Json(new { success = false, message = $"Failed to delete listing: {body}" }, statusCode: (int)resp.StatusCode);
+
+    return Results.Ok(new { success = true });
 });
 
 app.Run();
 
+// ----------------------------------------------------------------
+// DTOs
+// ----------------------------------------------------------------
 record FarmerProfileRequest(
     [property: JsonPropertyName("farm_name")] string? FarmName,
     [property: JsonPropertyName("farm_location")] string? FarmLocation,
@@ -154,4 +491,61 @@ class FarmerProfile
     [JsonPropertyName("farm_location")] public string? FarmLocation { get; set; }
     [JsonPropertyName("farm_size")] public decimal? FarmSize { get; set; }
     [JsonPropertyName("farm_size_unit")] public string? FarmSizeUnit { get; set; }
+}
+
+record SupplyRequestInput(
+    [property: JsonPropertyName("item_name")] string ItemName,
+    [property: JsonPropertyName("category")] string? Category,
+    [property: JsonPropertyName("quantity")] decimal Quantity,
+    [property: JsonPropertyName("quantity_unit")] string QuantityUnit,
+    [property: JsonPropertyName("delivery_location")] string DeliveryLocation,
+    [property: JsonPropertyName("preferred_date")] string PreferredDate,
+    [property: JsonPropertyName("description")] string? Description
+);
+
+class SupplyRequest
+{
+    [JsonPropertyName("id")] public string? Id { get; set; }
+    [JsonPropertyName("farmer_id")] public string? FarmerId { get; set; }
+    [JsonPropertyName("item_name")] public string? ItemName { get; set; }
+    [JsonPropertyName("category")] public string? Category { get; set; }
+    [JsonPropertyName("quantity")] public decimal Quantity { get; set; }
+    [JsonPropertyName("quantity_unit")] public string? QuantityUnit { get; set; }
+    [JsonPropertyName("delivery_location")] public string? DeliveryLocation { get; set; }
+    [JsonPropertyName("preferred_date")] public string? PreferredDate { get; set; }
+    [JsonPropertyName("description")] public string? Description { get; set; }
+    [JsonPropertyName("status")] public string? Status { get; set; }
+    [JsonPropertyName("created_at")] public string? CreatedAt { get; set; }
+}
+
+record CropListingInput(
+    [property: JsonPropertyName("crop_name")] string CropName,
+    [property: JsonPropertyName("category")] string? Category,
+    [property: JsonPropertyName("variety")] string? Variety,
+    [property: JsonPropertyName("quantity")] decimal Quantity,
+    [property: JsonPropertyName("quantity_unit")] string QuantityUnit,
+    [property: JsonPropertyName("price_per_unit")] decimal PricePerUnit,
+    [property: JsonPropertyName("harvest_date")] string? HarvestDate,
+    [property: JsonPropertyName("location")] string Location,
+    [property: JsonPropertyName("description")] string? Description,
+    [property: JsonPropertyName("image_url")] string? ImageUrl,
+    [property: JsonPropertyName("status")] string? Status
+);
+
+class CropListing
+{
+    [JsonPropertyName("id")] public string? Id { get; set; }
+    [JsonPropertyName("farmer_id")] public string? FarmerId { get; set; }
+    [JsonPropertyName("crop_name")] public string? CropName { get; set; }
+    [JsonPropertyName("category")] public string? Category { get; set; }
+    [JsonPropertyName("variety")] public string? Variety { get; set; }
+    [JsonPropertyName("quantity")] public decimal Quantity { get; set; }
+    [JsonPropertyName("quantity_unit")] public string? QuantityUnit { get; set; }
+    [JsonPropertyName("price_per_unit")] public decimal PricePerUnit { get; set; }
+    [JsonPropertyName("harvest_date")] public string? HarvestDate { get; set; }
+    [JsonPropertyName("location")] public string? Location { get; set; }
+    [JsonPropertyName("description")] public string? Description { get; set; }
+    [JsonPropertyName("image_url")] public string? ImageUrl { get; set; }
+    [JsonPropertyName("status")] public string? Status { get; set; }
+    [JsonPropertyName("created_at")] public string? CreatedAt { get; set; }
 }
