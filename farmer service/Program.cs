@@ -179,6 +179,32 @@ app.MapGet("/api/farmers/all-supply-requests", async (IHttpClientFactory factory
     return Results.Ok(new { success = true, requests = items ?? [] });
 });
 
+app.MapPost("/api/farmers/supply-requests/{id}/status", async (string id, HttpContext ctx, IHttpClientFactory factory) =>
+{
+    var input = await JsonSerializer.DeserializeAsync<StatusUpdateInput>(ctx.Request.Body, jsonOpts);
+    var status = input?.Status?.ToLowerInvariant();
+    if (status != "approved" && status != "rejected")
+        return Results.BadRequest(new { success = false, message = "Status must be 'approved' or 'rejected'" });
+
+    var http = factory.CreateClient();
+    var req = new HttpRequestMessage(HttpMethod.Patch,
+        $"{supabaseUrl}/rest/v1/supply_requests?id=eq.{id}")
+    {
+        Content = new StringContent(JsonSerializer.Serialize(new { status }), Encoding.UTF8, "application/json")
+    };
+    req.Headers.Add("apikey", serviceRoleKey);
+    req.Headers.Add("Authorization", $"Bearer {serviceRoleKey}");
+    req.Headers.Add("Prefer", "return=representation");
+
+    var resp = await http.SendAsync(req);
+    var body = await resp.Content.ReadAsStringAsync();
+    if (!resp.IsSuccessStatusCode)
+        return Results.Json(new { success = false, message = $"Failed to update status: {body}" }, statusCode: (int)resp.StatusCode);
+
+    var updated = JsonSerializer.Deserialize<SupplyRequest[]>(body, jsonOpts);
+    return Results.Ok(new { success = true, request = updated?.FirstOrDefault() });
+});
+
 app.MapGet("/api/farmers/supply-requests", async (HttpContext ctx, IHttpClientFactory factory) =>
 {
     var userId = ctx.Request.Headers["x-user-id"].FirstOrDefault();
@@ -202,6 +228,32 @@ app.MapGet("/api/farmers/supply-requests", async (HttpContext ctx, IHttpClientFa
 
     var items = JsonSerializer.Deserialize<SupplyRequest[]>(body, jsonOpts);
     return Results.Ok(new { success = true, requests = items ?? [] });
+});
+
+app.MapPost("/api/farmers/supply-requests/{id}/status", async (string id, HttpContext ctx, IHttpClientFactory factory) =>
+{
+    var input = await JsonSerializer.DeserializeAsync<StatusUpdateInput>(ctx.Request.Body, jsonOpts);
+    var status = input?.Status?.ToLowerInvariant();
+    if (status != "approved" && status != "rejected")
+        return Results.BadRequest(new { success = false, message = "Status must be 'approved' or 'rejected'" });
+
+    var http = factory.CreateClient();
+    var req = new HttpRequestMessage(HttpMethod.Patch,
+        $"{supabaseUrl}/rest/v1/supply_requests?id=eq.{id}")
+    {
+        Content = new StringContent(JsonSerializer.Serialize(new { status }), Encoding.UTF8, "application/json")
+    };
+    req.Headers.Add("apikey", serviceRoleKey);
+    req.Headers.Add("Authorization", $"Bearer {serviceRoleKey}");
+    req.Headers.Add("Prefer", "return=representation");
+
+    var resp = await http.SendAsync(req);
+    var body = await resp.Content.ReadAsStringAsync();
+    if (!resp.IsSuccessStatusCode)
+        return Results.Json(new { success = false, message = $"Failed to update status: {body}" }, statusCode: (int)resp.StatusCode);
+
+    var updated = JsonSerializer.Deserialize<SupplyRequest[]>(body, jsonOpts);
+    return Results.Ok(new { success = true, request = updated?.FirstOrDefault() });
 });
 
 app.MapPost("/api/farmers/supply-requests", async (HttpContext ctx, IHttpClientFactory factory) =>
@@ -549,3 +601,7 @@ class CropListing
     [JsonPropertyName("status")] public string? Status { get; set; }
     [JsonPropertyName("created_at")] public string? CreatedAt { get; set; }
 }
+
+record StatusUpdateInput(
+    [property: JsonPropertyName("status")] string? Status
+);

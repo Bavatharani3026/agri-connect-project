@@ -304,6 +304,49 @@ app.MapDelete("/api/suppliers/inventory/{id}", async (string id, HttpContext ctx
 // ----------------------------------------------------------------
 // Quotations endpoints
 // ----------------------------------------------------------------
+app.MapGet("/api/suppliers/all-quotations", async (IHttpClientFactory factory) =>
+{
+    var http = factory.CreateClient();
+    var req = new HttpRequestMessage(HttpMethod.Get,
+        $"{supabaseUrl}/rest/v1/quotations?order=created_at.desc&select=*");
+    req.Headers.Add("apikey", serviceRoleKey);
+    req.Headers.Add("Authorization", $"Bearer {serviceRoleKey}");
+
+    var resp = await http.SendAsync(req);
+    var body = await resp.Content.ReadAsStringAsync();
+    if (!resp.IsSuccessStatusCode)
+        return Results.Json(new { success = false, message = $"Database error: {body}" }, statusCode: (int)resp.StatusCode);
+
+    var items = JsonSerializer.Deserialize<Quotation[]>(body, jsonOpts);
+    return Results.Ok(new { success = true, quotations = items ?? [] });
+});
+
+app.MapPost("/api/suppliers/quotations/{id}/status", async (string id, HttpContext ctx, IHttpClientFactory factory) =>
+{
+    var input = await JsonSerializer.DeserializeAsync<StatusUpdateInput>(ctx.Request.Body, jsonOpts);
+    var status = input?.Status?.ToLowerInvariant();
+    if (status != "under_review" && status != "approved" && status != "rejected")
+        return Results.BadRequest(new { success = false, message = "Status must be 'under_review', 'approved', or 'rejected'" });
+
+    var http = factory.CreateClient();
+    var req = new HttpRequestMessage(HttpMethod.Patch,
+        $"{supabaseUrl}/rest/v1/quotations?id=eq.{id}")
+    {
+        Content = new StringContent(JsonSerializer.Serialize(new { status }), Encoding.UTF8, "application/json")
+    };
+    req.Headers.Add("apikey", serviceRoleKey);
+    req.Headers.Add("Authorization", $"Bearer {serviceRoleKey}");
+    req.Headers.Add("Prefer", "return=representation");
+
+    var resp = await http.SendAsync(req);
+    var body = await resp.Content.ReadAsStringAsync();
+    if (!resp.IsSuccessStatusCode)
+        return Results.Json(new { success = false, message = $"Failed to update quotation status: {body}" }, statusCode: (int)resp.StatusCode);
+
+    var updated = JsonSerializer.Deserialize<Quotation[]>(body, jsonOpts);
+    return Results.Ok(new { success = true, quotation = updated?.FirstOrDefault() });
+});
+
 app.MapGet("/api/suppliers/quotations", async (HttpContext ctx, IHttpClientFactory factory) =>
 {
     var userId = ctx.Request.Headers["x-user-id"].FirstOrDefault();
@@ -454,3 +497,7 @@ class Quotation
     [JsonPropertyName("status")] public string? Status { get; set; }
     [JsonPropertyName("valid_until")] public string? ValidUntil { get; set; }
 }
+
+record StatusUpdateInput(
+    [property: JsonPropertyName("status")] string? Status
+);
