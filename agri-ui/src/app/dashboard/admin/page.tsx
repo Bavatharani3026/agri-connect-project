@@ -1,67 +1,37 @@
 'use client';
 
-import { useEffect, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
+import { API_URL } from '@/config';
 
-interface User {
-  id: string;
-  email: string;
-  full_name: string;
-  role: string;
-}
+type Status = 'active' | 'inactive' | 'suspended';
+type Tab = 'overview' | 'users' | 'suppliers' | 'farmers' | 'orders';
+interface User { id: string; auth_user_id?: string; email: string; full_name: string; role: string; status: Status; phone?: string; address?: string; created_at?: string; }
+interface Row { [key: string]: unknown; }
+interface Overview { users: User[]; farmer_profiles: Row[]; farmer_orders: Row[]; supplier_profiles: Row[]; supplier_orders: Row[]; }
+const emptyOverview: Overview = { users: [], farmer_profiles: [], farmer_orders: [], supplier_profiles: [], supplier_orders: [] };
+const money = (value: unknown) => { const amount = Number(value || 0); return Number.isFinite(amount) ? `LKR ${amount.toLocaleString(undefined, { minimumFractionDigits: 2 })}` : '—'; };
+const date = (value: unknown) => value ? new Date(String(value)).toLocaleDateString() : '—';
 
 export default function AdminDashboard() {
-  const [user, setUser] = useState<User | null>(null);
-
-  useEffect(() => {
-    const stored = localStorage.getItem('user');
-    if (!stored) {
-      window.location.href = '/login';
-      return;
-    }
-    const parsed: User = JSON.parse(stored);
-    if (parsed.role !== 'admin') {
-      window.location.href = '/login';
-      return;
-    }
-    setUser(parsed);
-  }, []);
-
-  const handleLogout = () => {
-    localStorage.clear();
-    window.location.href = '/';
-  };
-
-  if (!user) {
-    return (
-      <div className="min-h-screen bg-gray-50 flex items-center justify-center">
-        <p className="text-gray-400">Loading…</p>
-      </div>
-    );
-  }
-
-  return (
-    <div className="min-h-screen bg-gray-50 flex items-center justify-center px-4">
-      <div className="bg-white rounded-2xl shadow-md p-8 max-w-sm w-full">
-        <div className="mb-4">
-          <span className="inline-block bg-purple-100 text-purple-700 rounded-full px-3 py-1 text-xs font-semibold">
-            ⚙️ Admin
-          </span>
-        </div>
-        <h1 className="text-2xl font-bold text-gray-800 mb-1">Welcome, {user.full_name}!</h1>
-        <p className="text-gray-500 text-sm mb-1">Role: <span className="font-medium text-purple-600">Administrator</span></p>
-        <p className="text-gray-400 text-xs mb-6">{user.email}</p>
-
-        <div className="bg-purple-50 rounded-xl p-4 mb-6 text-sm text-gray-600">
-          Your admin dashboard is active. You have full platform management access.
-        </div>
-
-        <button
-          onClick={handleLogout}
-          className="w-full border border-red-300 text-red-600 py-2 rounded-lg font-medium hover:bg-red-50 transition-colors"
-        >
-          Logout
-        </button>
-      </div>
-    </div>
-  );
+  const [user, setUser] = useState<User | null>(null); const [data, setData] = useState<Overview>(emptyOverview); const [tab, setTab] = useState<Tab>('overview');
+  const [loading, setLoading] = useState(true); const [message, setMessage] = useState(''); const [error, setError] = useState(''); const [search, setSearch] = useState('');
+  const [showOfficerForm, setShowOfficerForm] = useState(false); const [savingOfficer, setSavingOfficer] = useState(false);
+  const [officer, setOfficer] = useState({ full_name: '', email: '', password: '', phone: '' });
+  const request = useCallback(async (path: string, options: RequestInit = {}) => { const token = localStorage.getItem('token'); const response = await fetch(`${API_URL}${path}`, { ...options, headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}`, ...(options.headers || {}) } }); const body = await response.json().catch(() => ({})); if (!response.ok || body.success === false) throw new Error(body.message || 'Request failed'); return body; }, []);
+  const loadDashboard = useCallback(async () => { setLoading(true); setError(''); try { const result = await request('/api/admin/overview'); setData({ ...emptyOverview, ...result }); } catch (err) { setError(err instanceof Error ? err.message : 'Unable to load admin data'); } finally { setLoading(false); } }, [request]);
+  useEffect(() => { const stored = localStorage.getItem('user'); const token = localStorage.getItem('token'); if (!stored || !token) { window.location.href = '/login'; return; } const parsed: User = JSON.parse(stored); if (parsed.role !== 'admin') { window.location.href = '/login'; return; } setUser(parsed); loadDashboard(); }, [loadDashboard]);
+  const users = useMemo(() => data.users.filter((item) => { const query = search.toLowerCase(); return !query || [item.full_name, item.email, item.role, item.status].some((field) => field?.toLowerCase().includes(query)); }), [data.users, search]);
+  const counts = useMemo(() => ({ total: data.users.length, active: data.users.filter((item) => item.status === 'active').length, farmers: data.users.filter((item) => item.role === 'farmer').length, suppliers: data.users.filter((item) => item.role === 'supplier').length, officers: data.users.filter((item) => item.role === 'officer').length, orders: data.farmer_orders.length + data.supplier_orders.length }), [data]);
+  const updateStatus = async (item: User) => { const next: Status = item.status === 'active' ? 'inactive' : 'active'; setMessage(''); setError(''); try { await request(`/api/admin/users/${item.id}/status`, { method: 'PATCH', body: JSON.stringify({ status: next }) }); setData((current) => ({ ...current, users: current.users.map((u) => u.id === item.id ? { ...u, status: next } : u) })); setMessage(`${item.full_name} is now ${next}.`); } catch (err) { setError(err instanceof Error ? err.message : 'Unable to update account'); } };
+  const createOfficer = async (event: React.FormEvent) => { event.preventDefault(); setSavingOfficer(true); setMessage(''); setError(''); try { await request('/api/admin/officers', { method: 'POST', body: JSON.stringify({ ...officer, role: 'officer' }) }); setOfficer({ full_name: '', email: '', password: '', phone: '' }); setShowOfficerForm(false); setMessage('Officer account created successfully.'); await loadDashboard(); } catch (err) { setError(err instanceof Error ? err.message : 'Unable to create officer account'); } finally { setSavingOfficer(false); } };
+  const logout = () => { localStorage.clear(); window.location.href = '/'; };
+  if (!user) return <div className="min-h-screen bg-slate-50 flex items-center justify-center text-slate-400">Loading...</div>;
+  const tabs: { key: Tab; label: string }[] = [{ key: 'overview', label: 'Overview' }, { key: 'users', label: 'All users' }, { key: 'suppliers', label: 'Suppliers' }, { key: 'farmers', label: 'Farmers' }, { key: 'orders', label: 'Orders' }];
+  return <div className="min-h-screen bg-slate-50 text-slate-800"><header className="bg-slate-950 text-white px-6 py-5 md:px-10 flex flex-wrap items-center justify-between gap-4"><div><p className="text-xs uppercase tracking-[0.25em] text-emerald-300">Agri Connect</p><h1 className="text-2xl font-bold">Admin control center</h1></div><div className="flex items-center gap-4"><div className="text-right"><p className="font-medium">{user.full_name}</p><p className="text-xs text-slate-400">{user.email}</p></div><button onClick={logout} className="rounded-lg border border-slate-700 px-4 py-2 text-sm hover:bg-slate-800">Logout</button></div></header><main className="mx-auto max-w-7xl p-5 md:p-10"><div className="mb-7 flex flex-wrap items-end justify-between gap-4"><div><p className="text-sm font-medium text-emerald-700">Platform operations</p><h2 className="mt-1 text-3xl font-bold tracking-tight">Good morning, {user.full_name.split(' ')[0]}</h2><p className="mt-1 text-slate-500">Monitor accounts, profiles, and marketplace activity.</p></div><div className="flex gap-2"><button onClick={loadDashboard} className="rounded-xl border border-slate-200 bg-white px-4 py-2.5 text-sm font-medium shadow-sm hover:bg-slate-50">Refresh data</button><button onClick={() => setShowOfficerForm(true)} className="rounded-xl bg-emerald-600 px-4 py-2.5 text-sm font-semibold text-white shadow-sm hover:bg-emerald-700">+ Create officer</button></div></div>{message && <div className="mb-4 rounded-xl border border-emerald-200 bg-emerald-50 px-4 py-3 text-sm text-emerald-800">{message}</div>}{error && <div className="mb-4 rounded-xl border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-700">{error}</div>}<div className="mb-7 flex gap-1 overflow-x-auto rounded-xl border border-slate-200 bg-white p-1 shadow-sm">{tabs.map((item) => <button key={item.key} onClick={() => setTab(item.key)} className={`whitespace-nowrap rounded-lg px-4 py-2.5 text-sm font-medium ${tab === item.key ? 'bg-slate-900 text-white' : 'text-slate-500 hover:bg-slate-100'}`}>{item.label}</button>)}</div>{loading ? <div className="rounded-2xl border border-slate-200 bg-white p-12 text-center text-slate-400">Loading platform data...</div> : <>{tab === 'overview' && <OverviewPanel counts={counts} data={data} />}{tab === 'users' && <UsersPanel users={users} search={search} setSearch={setSearch} updateStatus={updateStatus} />}{tab === 'suppliers' && <ProfilesPanel kind="supplier" profiles={data.supplier_profiles} users={data.users} orders={data.supplier_orders} />}{tab === 'farmers' && <ProfilesPanel kind="farmer" profiles={data.farmer_profiles} users={data.users} orders={data.farmer_orders} />}{tab === 'orders' && <OrdersPanel supplierOrders={data.supplier_orders} farmerOrders={data.farmer_orders} />}</>}</main>{showOfficerForm && <div className="fixed inset-0 z-10 flex items-center justify-center bg-slate-950/50 p-4"><form onSubmit={createOfficer} className="w-full max-w-md rounded-2xl bg-white p-6 shadow-2xl"><div className="mb-5 flex justify-between"><div><h3 className="text-xl font-bold">Create officer account</h3><p className="text-sm text-slate-500">The officer can sign in immediately.</p></div><button type="button" onClick={() => setShowOfficerForm(false)} className="text-2xl text-slate-400">×</button></div><div className="space-y-3">{([['full_name', 'Full name', 'text'], ['email', 'Email address', 'email'], ['password', 'Temporary password', 'password'], ['phone', 'Phone number', 'tel']] as const).map(([key, label, type]) => <label key={key} className="block text-sm font-medium text-slate-700">{label}<input required={key !== 'phone'} type={type} value={officer[key]} onChange={(event) => setOfficer({ ...officer, [key]: event.target.value })} className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2.5 font-normal outline-none focus:border-emerald-500 focus:ring-2 focus:ring-emerald-100" /></label>)}</div><button disabled={savingOfficer} className="mt-5 w-full rounded-lg bg-emerald-600 py-2.5 font-semibold text-white disabled:opacity-50">{savingOfficer ? 'Creating...' : 'Create account'}</button></form></div>}</div>;
 }
+
+function Stat({ label, value, tone = 'slate' }: { label: string; value: number; tone?: string }) { return <div className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm"><p className="text-sm text-slate-500">{label}</p><p className={`mt-2 text-3xl font-bold ${tone === 'green' ? 'text-emerald-600' : tone === 'blue' ? 'text-blue-600' : tone === 'amber' ? 'text-amber-600' : 'text-slate-900'}`}>{value.toLocaleString()}</p></div>; }
+function OverviewPanel({ counts, data }: { counts: { total: number; active: number; farmers: number; suppliers: number; officers: number; orders: number }; data: Overview }) { const revenue = [...data.farmer_orders, ...data.supplier_orders].reduce((sum, item) => sum + Number(item.total_amount || 0), 0); return <div className="space-y-6"><div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-5"><Stat label="Total users" value={counts.total} /><Stat label="Active accounts" value={counts.active} tone="green" /><Stat label="Farmers" value={counts.farmers} tone="blue" /><Stat label="Suppliers" value={counts.suppliers} tone="amber" /><Stat label="Total orders" value={counts.orders} /></div><div className="grid gap-6 lg:grid-cols-3"><div className="rounded-2xl border border-slate-200 bg-white p-6 shadow-sm lg:col-span-2"><h3 className="font-semibold">Account mix</h3><div className="mt-5 space-y-4">{[['Farmers', counts.farmers, 'bg-blue-500'], ['Suppliers', counts.suppliers, 'bg-amber-500'], ['Officers', counts.officers, 'bg-emerald-500']].map(([label, value, color]) => <div key={String(label)}><div className="mb-1 flex justify-between text-sm"><span>{label}</span><span className="font-semibold">{value}</span></div><div className="h-2 rounded-full bg-slate-100"><div className={`h-2 rounded-full ${color}`} style={{ width: `${counts.total ? (Number(value) / counts.total) * 100 : 0}%` }} /></div></div>)}</div></div><div className="rounded-2xl border border-slate-200 bg-slate-900 p-6 text-white shadow-sm"><p className="text-sm text-slate-400">Recorded order value</p><p className="mt-3 text-3xl font-bold">{money(revenue)}</p><p className="mt-5 text-sm text-slate-400">{data.supplier_profiles.length} supplier profiles and {data.farmer_profiles.length} farmer profiles available for review.</p></div></div></div>; }
+function UsersPanel({ users, search, setSearch, updateStatus }: { users: User[]; search: string; setSearch: (value: string) => void; updateStatus: (user: User) => void }) { return <section className="rounded-2xl border border-slate-200 bg-white shadow-sm"><div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-100 p-5"><div><h3 className="font-semibold">All platform users</h3><p className="text-sm text-slate-500">Activate or deactivate access without deleting the profile.</p></div><input value={search} onChange={(event) => setSearch(event.target.value)} placeholder="Search users..." className="rounded-lg border border-slate-300 px-3 py-2 text-sm outline-none focus:border-emerald-500" /></div><div className="overflow-x-auto"><table className="w-full text-left text-sm"><thead className="bg-slate-50 text-xs uppercase tracking-wide text-slate-500"><tr><th className="px-5 py-3">User</th><th className="px-5 py-3">Role</th><th className="px-5 py-3">Status</th><th className="px-5 py-3">Joined</th><th className="px-5 py-3 text-right">Control</th></tr></thead><tbody className="divide-y divide-slate-100">{users.map((item) => <tr key={item.id}><td className="px-5 py-4"><p className="font-medium">{item.full_name}</p><p className="text-xs text-slate-500">{item.email}</p></td><td className="px-5 py-4 capitalize">{item.role}</td><td className="px-5 py-4"><span className={`rounded-full px-2.5 py-1 text-xs font-medium ${item.status === 'active' ? 'bg-emerald-50 text-emerald-700' : item.status === 'suspended' ? 'bg-red-50 text-red-700' : 'bg-slate-100 text-slate-600'}`}>{item.status}</span></td><td className="px-5 py-4 text-slate-500">{date(item.created_at)}</td><td className="px-5 py-4 text-right"><button disabled={item.role === 'admin'} onClick={() => updateStatus(item)} className={`rounded-lg px-3 py-1.5 text-xs font-semibold disabled:cursor-not-allowed disabled:opacity-40 ${item.status === 'active' ? 'border border-red-200 text-red-600 hover:bg-red-50' : 'bg-emerald-600 text-white hover:bg-emerald-700'}`}>{item.status === 'active' ? 'Deactivate' : 'Activate'}</button></td></tr>)}</tbody></table>{users.length === 0 && <p className="p-10 text-center text-sm text-slate-400">No users found.</p>}</div></section>; }
+function ProfilesPanel({ kind, profiles, users, orders }: { kind: 'farmer' | 'supplier'; profiles: Row[]; users: User[]; orders: Row[] }) { const userMap = new Map(users.map((item) => [item.id, item])); return <section className="rounded-2xl border border-slate-200 bg-white shadow-sm"><div className="border-b border-slate-100 p-5"><h3 className="font-semibold capitalize">{kind} profiles</h3><p className="text-sm text-slate-500">Profile details and activity connected to platform accounts.</p></div><div className="grid gap-4 p-5 md:grid-cols-2">{profiles.map((profile) => { const linked = userMap.get(String(profile.user_id)); const activity = orders.filter((order) => kind === 'farmer' ? String(order.buyer_id) === String(profile.user_id) : String(order.supplier_id) === String(profile.id)).length; return <div key={String(profile.id)} className="rounded-xl border border-slate-200 p-4"><div className="flex items-start justify-between gap-3"><div><h4 className="font-semibold">{String(profile.business_name || profile.farm_name || 'Unnamed profile')}</h4><p className="text-xs text-slate-500">{linked?.full_name || 'Platform user not found'} · {linked?.email || '—'}</p></div><span className="rounded-full bg-slate-100 px-2 py-1 text-xs text-slate-600">{activity} orders</span></div><dl className="mt-4 grid grid-cols-2 gap-3 text-sm"><div><dt className="text-xs text-slate-400">Location</dt><dd>{String(profile.business_address || profile.farm_location || '—')}</dd></div><div><dt className="text-xs text-slate-400">Contact</dt><dd>{String(profile.contact_person || profile.contact_number || linked?.phone || '—')}</dd></div><div><dt className="text-xs text-slate-400">Registration / size</dt><dd>{String(profile.business_registration_number || (profile.farm_size ? `${profile.farm_size} ${profile.farm_size_unit || 'acres'}` : '—'))}</dd></div><div><dt className="text-xs text-slate-400">Created</dt><dd>{date(profile.created_at)}</dd></div></dl></div>; })}</div>{profiles.length === 0 && <p className="p-10 text-center text-sm text-slate-400">No profile data returned. Configure the corresponding service database credentials in the admin service.</p>}</section>; }
+function OrdersPanel({ supplierOrders, farmerOrders }: { supplierOrders: Row[]; farmerOrders: Row[] }) { const rows = supplierOrders.concat(farmerOrders); return <section className="rounded-2xl border border-slate-200 bg-white shadow-sm"><div className="border-b border-slate-100 p-5"><h3 className="font-semibold">Orders across the platform</h3><p className="text-sm text-slate-500">Supplier fulfilment and farmer marketplace orders.</p></div><div className="overflow-x-auto"><table className="w-full text-left text-sm"><thead className="bg-slate-50 text-xs uppercase tracking-wide text-slate-500"><tr><th className="px-5 py-3">Type</th><th className="px-5 py-3">Reference</th><th className="px-5 py-3">Amount</th><th className="px-5 py-3">Status</th><th className="px-5 py-3">Date</th></tr></thead><tbody className="divide-y divide-slate-100">{rows.map((item, index) => <tr key={`${String(item['id'])}-${index}`}><td className="px-5 py-4">{index < supplierOrders.length ? 'Supplier order' : 'Marketplace order'}</td><td className="px-5 py-4 font-medium">{String(item['order_number'] || item['id'])}</td><td className="px-5 py-4">{money(item['total_amount'])}</td><td className="px-5 py-4 capitalize">{String(item['status'] || '—').replaceAll('_', ' ')}</td><td className="px-5 py-4 text-slate-500">{date(item['order_date'] || item['created_at'])}</td></tr>)}</tbody></table>{rows.length === 0 && <p className="p-10 text-center text-sm text-slate-400">No orders found.</p>}</div></section>; }

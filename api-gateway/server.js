@@ -128,8 +128,9 @@ const authenticateUser = async (req, res, next) => {
 // 1. Auth routes -> Admin Service (:5001)
 app.use('/api/auth', createServiceProxy(process.env.ADMIN_SERVICE_URL || 'http://localhost:5001', 'Admin Service'));
 
-// 2. Admin routes -> Admin Service (:5001)
-app.use('/api/admin', createServiceProxy(process.env.ADMIN_SERVICE_URL || 'http://localhost:5001', 'Admin Service'));
+// 2. Admin routes -> Admin Service (:5001). Admin endpoints are protected by
+// the same token verification used by the other platform services.
+app.use('/api/admin', authenticateUser, createServiceProxy(process.env.ADMIN_SERVICE_URL || 'http://localhost:5001', 'Admin Service'));
 
 // 3. Protected microservice routes (authenticated via Admin Service, forwards x-user-id & x-user-role)
 app.use('/api/farmers', authenticateUser, createServiceProxy(process.env.FARMER_SERVICE_URL || 'http://localhost:5002', 'Farmer Service'));

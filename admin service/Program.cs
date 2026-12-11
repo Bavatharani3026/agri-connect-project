@@ -38,6 +38,26 @@ if (File.Exists(envPath))
     }
 }
 
+// MVP convenience: the three services already keep their Supabase settings
+// in sibling .env files. Read those files as a fallback so the admin service
+// can show cross-service data without requiring a second copy of the keys.
+string ReadDotEnvValue(string filePath, string key)
+{
+    if (!File.Exists(filePath)) return "";
+    foreach (var line in File.ReadAllLines(filePath))
+    {
+        var trimmed = line.Trim();
+        if (string.IsNullOrEmpty(trimmed) || trimmed.StartsWith('#')) continue;
+        var parts = trimmed.Split('=', 2);
+        if (parts.Length == 2 && parts[0].Trim() == key) return parts[1].Trim();
+    }
+    return "";
+}
+
+var projectRoot = Directory.GetParent(Directory.GetCurrentDirectory())?.FullName ?? "";
+var farmerEnvPath = Path.Combine(projectRoot, "farmer service", ".env");
+var supplierEnvPath = Path.Combine(projectRoot, "supplier service", ".env");
+
 // --- Config ---
 var config = app.Configuration;
 var supabaseUrl = Environment.GetEnvironmentVariable("NEXT_PUBLIC_SUPABASE_URL")
@@ -49,6 +69,17 @@ var anonKey = Environment.GetEnvironmentVariable("NEXT_PUBLIC_SUPABASE_ANON_KEY"
 var serviceRoleKey = Environment.GetEnvironmentVariable("SUPABASE_SERVICE_ROLE_KEY")
     ?? config["Supabase:ServiceRoleKey"]
     ?? "";
+
+// These are intentionally separate because the farmer and supplier services
+// use different Supabase projects/databases.
+var farmerSupabaseUrl = Environment.GetEnvironmentVariable("FARMER_SUPABASE_URL")
+    ?? ReadDotEnvValue(farmerEnvPath, "NEXT_PUBLIC_SUPABASE_URL");
+var farmerServiceRoleKey = Environment.GetEnvironmentVariable("FARMER_SUPABASE_SERVICE_ROLE_KEY")
+    ?? ReadDotEnvValue(farmerEnvPath, "SUPABASE_SERVICE_ROLE_KEY");
+var supplierSupabaseUrl = Environment.GetEnvironmentVariable("SUPPLIER_SUPABASE_URL")
+    ?? ReadDotEnvValue(supplierEnvPath, "NEXT_PUBLIC_SUPABASE_URL");
+var supplierServiceRoleKey = Environment.GetEnvironmentVariable("SUPPLIER_SUPABASE_SERVICE_ROLE_KEY")
+    ?? ReadDotEnvValue(supplierEnvPath, "SUPABASE_SERVICE_ROLE_KEY");
 
 Console.WriteLine($"[Admin Service] Supabase URL: {supabaseUrl}");
 Console.WriteLine($"[Admin Service] Anon Key loaded: {!string.IsNullOrEmpty(anonKey)}");
@@ -283,6 +314,75 @@ app.MapGet("/api/auth/user-contact/{id}", async (string id, IHttpClientFactory f
 });
 
 // ----------------------------------------------------------------
+// Admin management and reporting endpoints
+// ----------------------------------------------------------------
+bool IsAdmin(HttpContext ctx) =>
+    string.Equals(ctx.Request.Headers["x-user-role"].FirstOrDefault(), "admin", StringComparison.OrdinalIgnoreCase);
+
+app.MapGet("/api/admin/users", async (HttpContext ctx, IHttpClientFactory factory) =>
+{
+    if (!IsAdmin(ctx)) return Results.Json(new { success = false, message = "Administrator access required" }, statusCode: 403);
+    var http = factory.CreateClient();
+    var req = new HttpRequestMessage(HttpMethod.Get,
+        $"{supabaseUrl}/rest/v1/platform_users?select=*&order=created_at.desc");
+    req.Headers.Add("apikey", serviceRoleKey);
+    req.Headers.Add("Authorization", $"Bearer {serviceRoleKey}");
+    var resp = await http.SendAsync(req);
+    var body = await resp.Content.ReadAsStringAsync();
+    if (!resp.IsSuccessStatusCode) return Results.Json(new { success = false, message = body }, statusCode: (int)resp.StatusCode);
+    var users = JsonSerializer.Deserialize<PlatformUser[]>(body, jsonOpts) ?? [];
+    return Results.Ok(new { success = true, users });
+});
+
+app.MapPatch("/api/admin/users/{id}/status", async (string id, HttpContext ctx, IHttpClientFactory factory) =>
+{
+    if (!IsAdmin(ctx)) return Results.Json(new { success = false, message = "Administrator access required" }, statusCode: 403);
+    var input = await JsonSerializer.DeserializeAsync<StatusRequest>(ctx.Request.Body, jsonOpts);
+    var allowed = new[] { "active", "inactive", "suspended" };
+    if (input is null || !allowed.Contains(input.Status?.ToLowerInvariant()))
+        return Results.BadRequest(new { success = false, message = "status must be active, inactive, or suspended" });
+
+    var http = factory.CreateClient();
+    var req = new HttpRequestMessage(HttpMethod.Patch,
+        $"{supabaseUrl}/rest/v1/platform_users?id=eq.{id}")
+    {
+        Content = new StringContent(JsonSerializer.Serialize(new { status = input.Status!.ToLowerInvariant() }), Encoding.UTF8, "application/json")
+    };
+    req.Headers.Add("apikey", serviceRoleKey);
+    req.Headers.Add("Authorization", $"Bearer {serviceRoleKey}");
+    req.Headers.Add("Prefer", "return=representation");
+    var resp = await http.SendAsync(req);
+    var body = await resp.Content.ReadAsStringAsync();
+    if (!resp.IsSuccessStatusCode) return Results.Json(new { success = false, message = body }, statusCode: (int)resp.StatusCode);
+    var updated = JsonSerializer.Deserialize<PlatformUser[]>(body, jsonOpts)?.FirstOrDefault();
+    return Results.Ok(new { success = true, user = updated });
+});
+
+async Task<JsonElement[]> ReadRemoteRowsAsync(HttpClient http, string baseUrl, string key, string table, string orderColumn = "created_at")
+{
+    if (string.IsNullOrWhiteSpace(baseUrl) || string.IsNullOrWhiteSpace(key)) return [];
+    var req = new HttpRequestMessage(HttpMethod.Get, $"{baseUrl}/rest/v1/{table}?select=*&order={orderColumn}.desc");
+    req.Headers.Add("apikey", key);
+    req.Headers.Add("Authorization", $"Bearer {key}");
+    var resp = await http.SendAsync(req);
+    if (!resp.IsSuccessStatusCode) return [];
+    using var doc = JsonDocument.Parse(await resp.Content.ReadAsStringAsync());
+    return doc.RootElement.EnumerateArray().Select(x => x.Clone()).ToArray();
+}
+
+app.MapGet("/api/admin/overview", async (HttpContext ctx, IHttpClientFactory factory) =>
+{
+    if (!IsAdmin(ctx)) return Results.Json(new { success = false, message = "Administrator access required" }, statusCode: 403);
+    var http = factory.CreateClient();
+    var users = await ReadRemoteRowsAsync(http, supabaseUrl, serviceRoleKey, "platform_users");
+    var farmerProfiles = await ReadRemoteRowsAsync(http, farmerSupabaseUrl, farmerServiceRoleKey, "farmer_profiles");
+    var farmerOrders = await ReadRemoteRowsAsync(http, farmerSupabaseUrl, farmerServiceRoleKey, "marketplace_orders");
+    var supplierProfiles = await ReadRemoteRowsAsync(http, supplierSupabaseUrl, supplierServiceRoleKey, "supplier_profiles");
+    var supplierOrders = await ReadRemoteRowsAsync(http, supplierSupabaseUrl, supplierServiceRoleKey, "orders", "order_date");
+    return Results.Ok(new { success = true, users, farmer_profiles = farmerProfiles, farmer_orders = farmerOrders, supplier_profiles = supplierProfiles, supplier_orders = supplierOrders });
+});
+
+// ----------------------------------------------------------------
 // Register Handler
 // ----------------------------------------------------------------
 var handleRegister = async (HttpContext ctx, IHttpClientFactory factory) =>
@@ -304,7 +404,8 @@ var handleRegister = async (HttpContext ctx, IHttpClientFactory factory) =>
         return Results.BadRequest(new { success = false, message = "Email, password, full_name, and role are required" });
     }
 
-    var allowedRoles = new[] { "farmer", "supplier" };
+    var isAdminRequest = string.Equals(ctx.Request.Headers["x-user-role"].FirstOrDefault(), "admin", StringComparison.OrdinalIgnoreCase);
+    var allowedRoles = isAdminRequest ? new[] { "farmer", "supplier", "officer" } : new[] { "farmer", "supplier" };
     if (!Array.Exists(allowedRoles, r => r == req.Role.ToLowerInvariant()))
     {
         return Results.BadRequest(new { success = false, message = "Role must be 'farmer' or 'supplier'" });
@@ -418,6 +519,12 @@ var handleRegister = async (HttpContext ctx, IHttpClientFactory factory) =>
 
 app.MapPost("/api/auth/register", handleRegister);
 app.MapPost("/register", handleRegister);
+app.MapPost("/api/admin/officers", async (HttpContext ctx, IHttpClientFactory factory) =>
+{
+    if (!IsAdmin(ctx)) return Results.Json(new { success = false, message = "Administrator access required" }, statusCode: 403);
+    ctx.Request.Headers["x-user-role"] = "admin";
+    return await handleRegister(ctx, factory);
+});
 
 app.Run();
 
@@ -435,6 +542,10 @@ record RegisterRequest(
     [property: JsonPropertyName("full_name")] string? FullName,
     [property: JsonPropertyName("role")] string? Role,
     [property: JsonPropertyName("phone")] string? Phone
+);
+
+record StatusRequest(
+    [property: JsonPropertyName("status")] string? Status
 );
 
 class SupabaseAuthResponse
