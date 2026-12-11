@@ -16,6 +16,22 @@ interface SupplyRequest {
   created_at: string;
 }
 
+interface Quotation {
+  id: string;
+  supplier_id: string;
+  supply_request_id: string;
+  farmer_id: string;
+  product_name: string;
+  quantity: number;
+  quantity_unit: string;
+  unit_price: number;
+  delivery_fee: number;
+  total_amount: number | null;
+  estimated_delivery_days: number | null;
+  description: string | null;
+  status: string;
+}
+
 const emptyForm = {
   item_name: '',
   category: '',
@@ -28,26 +44,36 @@ const emptyForm = {
 
 export default function SupplyRequestsPage() {
   const [requests, setRequests] = useState<SupplyRequest[]>([]);
+  const [quotations, setQuotations] = useState<Quotation[]>([]);
   const [form, setForm] = useState(emptyForm);
   const [editingId, setEditingId] = useState<string | null>(null);
   const [selected, setSelected] = useState<SupplyRequest | null>(null);
+  const [orderingQuotation, setOrderingQuotation] = useState<Quotation | null>(null);
+  const [deliveryAddress, setDeliveryAddress] = useState('');
   const [saving, setSaving] = useState(false);
   const [msg, setMsg] = useState('');
 
-  const loadRequests = async () => {
+  const loadData = async () => {
     const token = localStorage.getItem('token');
     if (!token) return;
     try {
-      const res = await fetch(`${API_URL}/api/farmers/supply-requests`, {
-        headers: { Authorization: `Bearer ${token}` },
-      });
-      const data = await res.json();
-      if (data.success) setRequests(data.requests || []);
+      const [reqRes, quoRes] = await Promise.all([
+        fetch(`${API_URL}/api/farmers/supply-requests`, {
+          headers: { Authorization: `Bearer ${token}` },
+        }),
+        fetch(`${API_URL}/api/suppliers/all-quotations`, {
+          headers: { Authorization: `Bearer ${token}` },
+        }),
+      ]);
+      const reqData = await reqRes.json();
+      const quoData = await quoRes.json();
+      if (reqData.success) setRequests(reqData.requests || []);
+      if (quoData.success) setQuotations(quoData.quotations || []);
     } catch {}
   };
 
   useEffect(() => {
-    loadRequests();
+    loadData();
   }, []);
 
   const handleSubmit = async (e: React.FormEvent) => {
@@ -92,7 +118,7 @@ export default function SupplyRequestsPage() {
       setForm(emptyForm);
       setEditingId(null);
       setMsg(editingId ? 'Request updated!' : 'Supply request submitted!');
-      loadRequests();
+      loadData();
     } catch {
       setMsg('Network error');
     } finally {
@@ -122,18 +148,87 @@ export default function SupplyRequestsPage() {
       headers: { Authorization: `Bearer ${token}` },
     });
     if (selected?.id === id) setSelected(null);
-    loadRequests();
+    loadData();
+  };
+
+  const handleDeclineQuotation = async (quotationId: string) => {
+    const token = localStorage.getItem('token');
+    if (!token) return;
+    const res = await fetch(`${API_URL}/api/suppliers/quotations/${quotationId}/status`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${token}`,
+      },
+      body: JSON.stringify({ status: 'declined' }),
+    });
+    const data = await res.json();
+    if (data.success) {
+      setMsg('Quotation declined.');
+      loadData();
+    }
+  };
+
+  const handleConfirmOrder = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!orderingQuotation) return;
+    const token = localStorage.getItem('token');
+    if (!token) return;
+
+    const res = await fetch(`${API_URL}/api/suppliers/orders`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${token}`,
+      },
+      body: JSON.stringify({
+        quotation_id: orderingQuotation.id,
+        delivery_address: deliveryAddress,
+      }),
+    });
+    const text = await res.text();
+    let data: { success?: boolean; message?: string; order?: { order_number?: string } } | null = null;
+    try {
+      data = text ? JSON.parse(text) : null;
+    } catch {
+      setMsg(`Server error (${res.status}): ${text}`);
+      return;
+    }
+
+    if (!data) {
+      setMsg(`Server returned empty response (${res.status}). Make sure Supplier Service is restarted.`);
+      return;
+    }
+
+    if (res.ok && data.success) {
+      setMsg(`Order ${data.order?.order_number} confirmed!`);
+      setOrderingQuotation(null);
+      setDeliveryAddress('');
+      loadData();
+    } else {
+      setMsg(data.message || `Failed to place order (${res.status})`);
+    }
   };
 
   const statusBadge = (status: string) => {
     const colors: Record<string, string> = {
       pending: 'bg-yellow-100 text-yellow-800',
       approved: 'bg-green-100 text-green-800',
+      selected: 'bg-blue-100 text-blue-800',
+      declined: 'bg-gray-100 text-gray-600',
       rejected: 'bg-red-100 text-red-800',
       cancelled: 'bg-gray-100 text-gray-600',
     };
     return colors[status] || 'bg-gray-100 text-gray-700';
   };
+
+  const selectedQuotations = selected
+    ? quotations.filter(
+        (q) =>
+          q.supply_request_id === selected.id &&
+          ['approved', 'selected', 'declined'].includes(q.status)
+      )
+    : [];
 
   return (
     <div className="space-y-6">
@@ -288,10 +383,13 @@ export default function SupplyRequestsPage() {
 
                 <div className="flex gap-2">
                   <button
-                    onClick={() => setSelected(r)}
+                    onClick={() => {
+                      setSelected(r);
+                      setOrderingQuotation(null);
+                    }}
                     className="text-xs px-3 py-1.5 rounded-lg border border-gray-300 text-gray-700 hover:bg-gray-50"
                   >
-                    Details
+                    Details & Quotations
                   </button>
                   {r.status === 'pending' && (
                     <>
@@ -316,16 +414,16 @@ export default function SupplyRequestsPage() {
         )}
       </div>
 
-      {/* Request Details + Track Status + Quotations */}
+      {/* Request Details + Track Status + Approved Quotations */}
       {selected && (
-        <div className="bg-white rounded-2xl shadow-sm border border-green-200 p-6">
-          <div className="flex items-center justify-between mb-3">
+        <div className="bg-white rounded-2xl shadow-sm border border-green-200 p-6 space-y-4">
+          <div className="flex items-center justify-between">
             <h3 className="text-base font-bold text-gray-800">Request Details: {selected.item_name}</h3>
             <button onClick={() => setSelected(null)} className="text-xs text-gray-400 hover:text-gray-600">
               Close ✕
             </button>
           </div>
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 text-sm text-gray-600 mb-4">
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 text-sm text-gray-600">
             <div><strong>Category:</strong> {selected.category || '—'}</div>
             <div><strong>Quantity:</strong> {selected.quantity} {selected.quantity_unit}</div>
             <div><strong>Location:</strong> {selected.delivery_location}</div>
@@ -333,7 +431,7 @@ export default function SupplyRequestsPage() {
             <div className="sm:col-span-2"><strong>Description:</strong> {selected.description || '—'}</div>
           </div>
 
-          <div className="border-t border-gray-100 pt-3 mb-3">
+          <div className="border-t border-gray-100 pt-3">
             <p className="text-xs font-semibold text-gray-700 mb-1">Officer Verification Status</p>
             <span className={`inline-block text-xs px-2.5 py-1 rounded-full font-medium ${statusBadge(selected.status)}`}>
               {selected.status === 'pending' && 'Pending Officer Verification'}
@@ -344,8 +442,80 @@ export default function SupplyRequestsPage() {
           </div>
 
           <div className="border-t border-gray-100 pt-3">
-            <p className="text-xs font-semibold text-gray-700 mb-1">Supplier Quotations</p>
-            <p className="text-xs text-gray-400">No quotations received yet.</p>
+            <p className="text-xs font-semibold text-gray-700 mb-2">
+              Approved Quotations ({selectedQuotations.length})
+            </p>
+            {selectedQuotations.length === 0 ? (
+              <p className="text-xs text-gray-400">No approved quotations yet.</p>
+            ) : (
+              <div className="space-y-2.5">
+                {selectedQuotations.map((q) => (
+                  <div key={q.id} className="border border-gray-200 rounded-xl p-3.5 bg-gray-50 space-y-2">
+                    <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                      <div>
+                        <div className="flex items-center gap-2">
+                          <span className="text-sm font-semibold text-gray-800">{q.product_name}</span>
+                          <span className={`text-xs px-2 py-0.5 rounded-full font-medium ${statusBadge(q.status)}`}>
+                            {q.status}
+                          </span>
+                        </div>
+                        <p className="text-xs text-gray-500 mt-1">
+                          {q.quantity} {q.quantity_unit} × Rs. {q.unit_price} + Delivery Rs. {q.delivery_fee} ={' '}
+                          <strong>Rs. {q.total_amount}</strong>
+                          {q.estimated_delivery_days ? ` • ${q.estimated_delivery_days} days` : ''}
+                        </p>
+                      </div>
+
+                      {q.status === 'approved' && (
+                        <div className="flex gap-2">
+                          <button
+                            onClick={() => {
+                              setOrderingQuotation(q);
+                              setDeliveryAddress(selected.delivery_location);
+                            }}
+                            className="text-xs px-3 py-1.5 rounded-lg bg-green-600 text-white hover:bg-green-700"
+                          >
+                            Select & Order
+                          </button>
+                          <button
+                            onClick={() => handleDeclineQuotation(q.id)}
+                            className="text-xs px-3 py-1.5 rounded-lg border border-red-300 text-red-600 bg-white hover:bg-red-50"
+                          >
+                            Decline
+                          </button>
+                        </div>
+                      )}
+                    </div>
+
+                    {orderingQuotation?.id === q.id && (
+                      <form onSubmit={handleConfirmOrder} className="border-t border-gray-200 pt-3 flex flex-col sm:flex-row gap-2">
+                        <input
+                          type="text"
+                          required
+                          value={deliveryAddress}
+                          onChange={(e) => setDeliveryAddress(e.target.value)}
+                          placeholder="Enter delivery address..."
+                          className="flex-1 border border-gray-300 rounded-lg px-3 py-1.5 text-xs bg-white"
+                        />
+                        <button
+                          type="submit"
+                          className="text-xs px-4 py-1.5 rounded-lg bg-green-600 text-white font-medium hover:bg-green-700"
+                        >
+                          Confirm Order
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setOrderingQuotation(null)}
+                          className="text-xs px-3 py-1.5 rounded-lg border border-gray-300 text-gray-600 bg-white"
+                        >
+                          Cancel
+                        </button>
+                      </form>
+                    )}
+                  </div>
+                ))}
+              </div>
+            )}
           </div>
         </div>
       )}

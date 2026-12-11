@@ -325,8 +325,9 @@ app.MapPost("/api/suppliers/quotations/{id}/status", async (string id, HttpConte
 {
     var input = await JsonSerializer.DeserializeAsync<StatusUpdateInput>(ctx.Request.Body, jsonOpts);
     var status = input?.Status?.ToLowerInvariant();
-    if (status != "under_review" && status != "approved" && status != "rejected")
-        return Results.BadRequest(new { success = false, message = "Status must be 'under_review', 'approved', or 'rejected'" });
+    var allowed = new[] { "under_review", "approved", "rejected", "selected", "declined" };
+    if (string.IsNullOrEmpty(status) || !Array.Exists(allowed, s => s == status))
+        return Results.BadRequest(new { success = false, message = "Invalid quotation status" });
 
     var http = factory.CreateClient();
     var req = new HttpRequestMessage(HttpMethod.Patch,
@@ -420,6 +421,142 @@ app.MapPost("/api/suppliers/quotations", async (HttpContext ctx, IHttpClientFact
     return Results.Ok(new { success = true, quotation = created?.FirstOrDefault() });
 });
 
+// ----------------------------------------------------------------
+// Orders endpoints
+// ----------------------------------------------------------------
+app.MapPost("/api/suppliers/orders", async (HttpContext ctx, IHttpClientFactory factory) =>
+{
+    var input = await JsonSerializer.DeserializeAsync<CreateOrderInput>(ctx.Request.Body, jsonOpts);
+    if (input is null || string.IsNullOrWhiteSpace(input.QuotationId) || string.IsNullOrWhiteSpace(input.DeliveryAddress))
+        return Results.BadRequest(new { success = false, message = "quotation_id and delivery_address are required" });
+
+    var http = factory.CreateClient();
+
+    // 1. Fetch quotation
+    var qReq = new HttpRequestMessage(HttpMethod.Get,
+        $"{supabaseUrl}/rest/v1/quotations?id=eq.{input.QuotationId}&select=*");
+    qReq.Headers.Add("apikey", serviceRoleKey);
+    qReq.Headers.Add("Authorization", $"Bearer {serviceRoleKey}");
+
+    var qResp = await http.SendAsync(qReq);
+    var qBody = await qResp.Content.ReadAsStringAsync();
+    var quotations = JsonSerializer.Deserialize<Quotation[]>(qBody, jsonOpts);
+    var q = quotations?.FirstOrDefault();
+    if (q is null)
+        return Results.Json(new { success = false, message = "Quotation not found" }, statusCode: 404);
+
+    // 2. Mark quotation as selected
+    var patchQ = new HttpRequestMessage(HttpMethod.Patch,
+        $"{supabaseUrl}/rest/v1/quotations?id=eq.{input.QuotationId}")
+    {
+        Content = new StringContent(JsonSerializer.Serialize(new { status = "selected" }), Encoding.UTF8, "application/json")
+    };
+    patchQ.Headers.Add("apikey", serviceRoleKey);
+    patchQ.Headers.Add("Authorization", $"Bearer {serviceRoleKey}");
+    await http.SendAsync(patchQ);
+
+    // 3. Create order
+    var orderNumber = $"ORD-{DateTimeOffset.UtcNow.ToUnixTimeSeconds()}-{Random.Shared.Next(100, 999)}";
+    var totalAmount = q.TotalAmount ?? ((q.Quantity * q.UnitPrice) + q.DeliveryFee);
+
+    var orderPayload = JsonSerializer.Serialize(new
+    {
+        supplier_id = q.SupplierId,
+        quotation_id = q.Id,
+        farmer_id = q.FarmerId,
+        supply_request_id = q.SupplyRequestId,
+        order_number = orderNumber,
+        total_amount = totalAmount,
+        delivery_address = input.DeliveryAddress,
+        status = "confirmed"
+    });
+
+    var orderReq = new HttpRequestMessage(HttpMethod.Post, $"{supabaseUrl}/rest/v1/orders")
+    {
+        Content = new StringContent(orderPayload, Encoding.UTF8, "application/json")
+    };
+    orderReq.Headers.Add("apikey", serviceRoleKey);
+    orderReq.Headers.Add("Authorization", $"Bearer {serviceRoleKey}");
+    orderReq.Headers.Add("Prefer", "return=representation");
+
+    var orderResp = await http.SendAsync(orderReq);
+    var orderBody = await orderResp.Content.ReadAsStringAsync();
+    if (!orderResp.IsSuccessStatusCode)
+        return Results.Json(new { success = false, message = $"Failed to create order: {orderBody}" }, statusCode: (int)orderResp.StatusCode);
+
+    var createdOrders = JsonSerializer.Deserialize<Order[]>(orderBody, jsonOpts);
+    return Results.Ok(new { success = true, order = createdOrders?.FirstOrDefault() });
+});
+
+app.MapGet("/api/suppliers/orders", async (HttpContext ctx, IHttpClientFactory factory) =>
+{
+    var userId = ctx.Request.Headers["x-user-id"].FirstOrDefault();
+    if (string.IsNullOrWhiteSpace(userId))
+        return Results.Json(new { success = false, message = "Missing authenticated user ID" }, statusCode: 401);
+
+    var http = factory.CreateClient();
+    var (supplierId, err) = await GetOrCreateSupplierIdAsync(http, userId);
+    if (supplierId is null)
+        return Results.Json(new { success = false, message = $"Supplier profile error: {err}" }, statusCode: 500);
+
+    var req = new HttpRequestMessage(HttpMethod.Get,
+        $"{supabaseUrl}/rest/v1/orders?supplier_id=eq.{supplierId}&order=order_date.desc&select=*");
+    req.Headers.Add("apikey", serviceRoleKey);
+    req.Headers.Add("Authorization", $"Bearer {serviceRoleKey}");
+
+    var resp = await http.SendAsync(req);
+    var body = await resp.Content.ReadAsStringAsync();
+    if (!resp.IsSuccessStatusCode)
+        return Results.Json(new { success = false, message = $"Database error: {body}" }, statusCode: (int)resp.StatusCode);
+
+    var orders = JsonSerializer.Deserialize<Order[]>(body, jsonOpts);
+    return Results.Ok(new { success = true, orders = orders ?? [] });
+});
+
+app.MapGet("/api/suppliers/orders/by-farmer/{farmerId}", async (string farmerId, IHttpClientFactory factory) =>
+{
+    var http = factory.CreateClient();
+    var req = new HttpRequestMessage(HttpMethod.Get,
+        $"{supabaseUrl}/rest/v1/orders?farmer_id=eq.{farmerId}&order=order_date.desc&select=*");
+    req.Headers.Add("apikey", serviceRoleKey);
+    req.Headers.Add("Authorization", $"Bearer {serviceRoleKey}");
+
+    var resp = await http.SendAsync(req);
+    var body = await resp.Content.ReadAsStringAsync();
+    if (!resp.IsSuccessStatusCode)
+        return Results.Json(new { success = false, message = $"Database error: {body}" }, statusCode: (int)resp.StatusCode);
+
+    var orders = JsonSerializer.Deserialize<Order[]>(body, jsonOpts);
+    return Results.Ok(new { success = true, orders = orders ?? [] });
+});
+
+app.MapPost("/api/suppliers/orders/{id}/status", async (string id, HttpContext ctx, IHttpClientFactory factory) =>
+{
+    var input = await JsonSerializer.DeserializeAsync<StatusUpdateInput>(ctx.Request.Body, jsonOpts);
+    var status = input?.Status?.ToLowerInvariant();
+    var allowed = new[] { "confirmed", "processing", "ready_for_dispatch", "dispatched", "delivered", "cancelled" };
+    if (string.IsNullOrEmpty(status) || !Array.Exists(allowed, s => s == status))
+        return Results.BadRequest(new { success = false, message = "Invalid order status" });
+
+    var http = factory.CreateClient();
+    var req = new HttpRequestMessage(HttpMethod.Patch,
+        $"{supabaseUrl}/rest/v1/orders?id=eq.{id}")
+    {
+        Content = new StringContent(JsonSerializer.Serialize(new { status }), Encoding.UTF8, "application/json")
+    };
+    req.Headers.Add("apikey", serviceRoleKey);
+    req.Headers.Add("Authorization", $"Bearer {serviceRoleKey}");
+    req.Headers.Add("Prefer", "return=representation");
+
+    var resp = await http.SendAsync(req);
+    var body = await resp.Content.ReadAsStringAsync();
+    if (!resp.IsSuccessStatusCode)
+        return Results.Json(new { success = false, message = $"Failed to update order status: {body}" }, statusCode: (int)resp.StatusCode);
+
+    var updated = JsonSerializer.Deserialize<Order[]>(body, jsonOpts);
+    return Results.Ok(new { success = true, order = updated?.FirstOrDefault() });
+});
+
 app.Run();
 
 // ----------------------------------------------------------------
@@ -501,3 +638,22 @@ class Quotation
 record StatusUpdateInput(
     [property: JsonPropertyName("status")] string? Status
 );
+
+record CreateOrderInput(
+    [property: JsonPropertyName("quotation_id")] string? QuotationId,
+    [property: JsonPropertyName("delivery_address")] string? DeliveryAddress
+);
+
+class Order
+{
+    [JsonPropertyName("id")] public string? Id { get; set; }
+    [JsonPropertyName("supplier_id")] public string? SupplierId { get; set; }
+    [JsonPropertyName("quotation_id")] public string? QuotationId { get; set; }
+    [JsonPropertyName("farmer_id")] public string? FarmerId { get; set; }
+    [JsonPropertyName("supply_request_id")] public string? SupplyRequestId { get; set; }
+    [JsonPropertyName("order_number")] public string? OrderNumber { get; set; }
+    [JsonPropertyName("total_amount")] public decimal TotalAmount { get; set; }
+    [JsonPropertyName("delivery_address")] public string? DeliveryAddress { get; set; }
+    [JsonPropertyName("status")] public string? Status { get; set; }
+    [JsonPropertyName("order_date")] public string? OrderDate { get; set; }
+}

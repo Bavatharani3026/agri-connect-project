@@ -15,6 +15,7 @@ const navItems = [
   { href: '/dashboard/supplier', label: 'Profile Settings', icon: '👤' },
   { href: '/dashboard/supplier/inventory', label: 'Inventory', icon: '📦' },
   { href: '/dashboard/supplier/requests', label: 'Supply Requests', icon: '📄' },
+  { href: '/dashboard/supplier/orders', label: 'Orders', icon: '🚚' },
 ];
 
 export default function SupplierLayout({ children }: { children: React.ReactNode }) {
