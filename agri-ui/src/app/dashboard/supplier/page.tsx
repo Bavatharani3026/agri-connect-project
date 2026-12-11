@@ -67,7 +67,7 @@ export default function SupplierProfilePage() {
   };
 
   return (
-    <div className="bg-white rounded-2xl shadow-sm border border-gray-200 p-6 max-w-lg">
+<div className="max-w-3xl rounded-3xl border border-slate-200 bg-white p-6 shadow-sm md:p-8">
       <h1 className="text-xl font-bold text-gray-800 mb-1">Profile Settings</h1>
       <p className="text-sm text-gray-500 mb-5">Update your supplier business details.</p>
 
