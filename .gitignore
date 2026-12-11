@@ -40,5 +40,7 @@ yarn-error.log*
 Thumbs.db
 .idea/
 .vscode/
+!.vscode/
+!.vscode/*.json
 *.swp
 *.swo

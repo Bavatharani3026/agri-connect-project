@@ -18,7 +18,7 @@ Agri Connect connects farmers, suppliers, agricultural officers, and administrat
 | Supplier Service | ASP.NET Core Web API, .NET 10 | 5004 | Supplier profiles, inventory, quotations and supplier orders |
 | Persistence and identity | Supabase Auth, PostgreSQL exposed through PostgREST | Hosted | User authentication and service-owned application data |
 
-**Port note:** `api-gateway/server.js` and `agri-ui/src/config.ts` default to port 8085; the current root `README.md` lists 5000 for the gateway. Resolve this discrepancy before using the README as deployment evidence.
+**Port note:** `api-gateway/server.js`, `api-gateway/.env.example`, `agri-ui/src/config.ts`, the README, and the startup scripts now agree on gateway port 8085 by default (`PORT` can override it).
 
 ### Whole-system architecture (current)
 

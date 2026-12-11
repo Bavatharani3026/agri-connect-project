@@ -14,15 +14,15 @@ start "Officer Service (Port 5003)" cmd /k "cd /d ""%~dp0officer service"" && do
 echo [4/6] Launching Supplier Service on port 5004...
 start "Supplier Service (Port 5004)" cmd /k "cd /d ""%~dp0supplier service"" && dotnet run --launch-profile http"
 
-echo [5/6] Launching API Gateway on port 5000...
-start "API Gateway (Port 5000)" cmd /k "cd /d ""%~dp0api-gateway"" && npm install && npm run dev"
+echo [5/6] Launching API Gateway on port 8085...
+start "API Gateway (Port 8085)" cmd /k "cd /d ""%~dp0api-gateway"" && (if not exist node_modules npm ci) && npm run dev"
 
 echo [6/6] Launching Agri UI (Next.js) on port 3000...
-start "Agri UI (Port 3000)" cmd /k "cd /d ""%~dp0agri-ui"" && npm install && npm run dev"
+start "Agri UI (Port 3000)" cmd /k "cd /d ""%~dp0agri-ui"" && (if not exist node_modules npm ci) && npm run dev"
 
 echo ========================================================
 echo All services launched!
 echo Agri UI:    http://localhost:3000
-echo Gateway:    http://localhost:5000
+echo Gateway:    http://localhost:8085
 echo ========================================================
 pause

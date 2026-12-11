@@ -1,0 +1,97 @@
+{
+  "version": "2.0.0",
+  "tasks": [
+    {
+      "label": "ensure: Agri UI dependencies",
+      "type": "process",
+      "command": "powershell.exe",
+      "args": [
+        "-NoProfile",
+        "-ExecutionPolicy",
+        "Bypass",
+        "-Command",
+        "if (-not (Test-Path 'node_modules')) { npm ci; if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE } }"
+      ],
+      "options": {
+        "cwd": "${workspaceFolder}/agri-ui"
+      },
+      "problemMatcher": []
+    },
+    {
+      "label": "ensure: API Gateway dependencies",
+      "type": "process",
+      "command": "powershell.exe",
+      "args": [
+        "-NoProfile",
+        "-ExecutionPolicy",
+        "Bypass",
+        "-Command",
+        "if (-not (Test-Path 'node_modules')) { npm ci; if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE } }"
+      ],
+      "options": {
+        "cwd": "${workspaceFolder}/api-gateway"
+      },
+      "problemMatcher": []
+    },
+    {
+      "label": "build: Admin Service",
+      "type": "process",
+      "command": "dotnet",
+      "args": [
+        "build",
+        "${workspaceFolder}/admin service/AdminService.csproj",
+        "--configuration",
+        "Debug"
+      ],
+      "options": {
+        "cwd": "${workspaceFolder}/admin service"
+      },
+      "problemMatcher": "$msCompile"
+    },
+    {
+      "label": "build: Farmer Service",
+      "type": "process",
+      "command": "dotnet",
+      "args": [
+        "build",
+        "${workspaceFolder}/farmer service/FarmerService.csproj",
+        "--configuration",
+        "Debug"
+      ],
+      "options": {
+        "cwd": "${workspaceFolder}/farmer service"
+      },
+      "problemMatcher": "$msCompile"
+    },
+    {
+      "label": "build: Officer Service",
+      "type": "process",
+      "command": "dotnet",
+      "args": [
+        "build",
+        "${workspaceFolder}/officer service/OfficerService.csproj",
+        "--configuration",
+        "Debug"
+      ],
+      "options": {
+        "cwd": "${workspaceFolder}/officer service"
+      },
+      "problemMatcher": "$msCompile"
+    },
+    {
+      "label": "build: Supplier Service",
+      "type": "process",
+      "command": "dotnet",
+      "args": [
+        "build",
+        "${workspaceFolder}/supplier service/SupplierService.csproj",
+        "--configuration",
+        "Debug"
+      ],
+      "options": {
+        "cwd": "${workspaceFolder}/supplier service"
+      },
+      "problemMatcher": "$msCompile"
+    }
+  ]
+}

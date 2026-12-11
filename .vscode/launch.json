@@ -1,0 +1,93 @@
+{
+  "version": "0.2.0",
+  "configurations": [
+    {
+      "name": "Agri UI",
+      "type": "node",
+      "request": "launch",
+      "program": "${workspaceFolder}/agri-ui/node_modules/next/dist/bin/next",
+      "args": ["dev", "-p", "3000"],
+      "cwd": "${workspaceFolder}/agri-ui",
+      "preLaunchTask": "ensure: Agri UI dependencies",
+      "console": "integratedTerminal",
+      "skipFiles": ["<node_internals>/**"]
+    },
+    {
+      "name": "API Gateway",
+      "type": "node",
+      "request": "launch",
+      "program": "${workspaceFolder}/api-gateway/server.js",
+      "runtimeArgs": ["--watch"],
+      "cwd": "${workspaceFolder}/api-gateway",
+      "preLaunchTask": "ensure: API Gateway dependencies",
+      "console": "integratedTerminal",
+      "skipFiles": ["<node_internals>/**"]
+    },
+    {
+      "name": "Admin Service",
+      "type": "coreclr",
+      "request": "launch",
+      "program": "${workspaceFolder}/admin service/bin/Debug/net10.0/AdminService.dll",
+      "cwd": "${workspaceFolder}/admin service",
+      "preLaunchTask": "build: Admin Service",
+      "env": {
+        "ASPNETCORE_ENVIRONMENT": "Development"
+      },
+      "console": "integratedTerminal",
+      "justMyCode": true
+    },
+    {
+      "name": "Farmer Service",
+      "type": "coreclr",
+      "request": "launch",
+      "program": "${workspaceFolder}/farmer service/bin/Debug/net10.0/FarmerService.dll",
+      "cwd": "${workspaceFolder}/farmer service",
+      "preLaunchTask": "build: Farmer Service",
+      "env": {
+        "ASPNETCORE_ENVIRONMENT": "Development"
+      },
+      "console": "integratedTerminal",
+      "justMyCode": true
+    },
+    {
+      "name": "Officer Service",
+      "type": "coreclr",
+      "request": "launch",
+      "program": "${workspaceFolder}/officer service/bin/Debug/net10.0/OfficerService.dll",
+      "cwd": "${workspaceFolder}/officer service",
+      "preLaunchTask": "build: Officer Service",
+      "env": {
+        "ASPNETCORE_ENVIRONMENT": "Development"
+      },
+      "console": "integratedTerminal",
+      "justMyCode": true
+    },
+    {
+      "name": "Supplier Service",
+      "type": "coreclr",
+      "request": "launch",
+      "program": "${workspaceFolder}/supplier service/bin/Debug/net10.0/SupplierService.dll",
+      "cwd": "${workspaceFolder}/supplier service",
+      "preLaunchTask": "build: Supplier Service",
+      "env": {
+        "ASPNETCORE_ENVIRONMENT": "Development"
+      },
+      "console": "integratedTerminal",
+      "justMyCode": true
+    }
+  ],
+  "compounds": [
+    {
+      "name": "Run Agri Connect (all services)",
+      "configurations": [
+        "Admin Service",
+        "Farmer Service",
+        "Officer Service",
+        "Supplier Service",
+        "API Gateway",
+        "Agri UI"
+      ],
+      "stopAll": true
+    }
+  ]
+}

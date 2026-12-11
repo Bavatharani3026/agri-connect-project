@@ -1,0 +1,81 @@
+name: agri-connect
+
+services:
+  admin-service:
+    build:
+      context: ./admin service
+      dockerfile: Dockerfile
+    env_file:
+      - "./admin service/.env"
+    environment:
+      ASPNETCORE_ENVIRONMENT: Production
+      Kestrel__Endpoints__Http__Url: http://0.0.0.0:5001
+    ports:
+      - "5001:5001"
+
+  farmer-service:
+    build:
+      context: ./farmer service
+      dockerfile: Dockerfile
+    env_file:
+      - "./farmer service/.env"
+    environment:
+      ASPNETCORE_ENVIRONMENT: Production
+      Kestrel__Endpoints__Http__Url: http://0.0.0.0:5002
+    ports:
+      - "5002:5002"
+
+  officer-service:
+    build:
+      context: ./officer service
+      dockerfile: Dockerfile
+    env_file:
+      - "./officer service/.env"
+    environment:
+      ASPNETCORE_ENVIRONMENT: Production
+      Kestrel__Endpoints__Http__Url: http://0.0.0.0:5003
+    ports:
+      - "5003:5003"
+
+  supplier-service:
+    build:
+      context: ./supplier service
+      dockerfile: Dockerfile
+    env_file:
+      - "./supplier service/.env"
+    environment:
+      ASPNETCORE_ENVIRONMENT: Production
+      Kestrel__Endpoints__Http__Url: http://0.0.0.0:5004
+    ports:
+      - "5004:5004"
+
+  api-gateway:
+    build:
+      context: ./api-gateway
+      dockerfile: Dockerfile
+    environment:
+      NODE_ENV: production
+      PORT: 8085
+      ADMIN_SERVICE_URL: http://admin-service:5001
+      FARMER_SERVICE_URL: http://farmer-service:5002
+      OFFICER_SERVICE_URL: http://officer-service:5003
+      SUPPLIER_SERVICE_URL: http://supplier-service:5004
+      FRONTEND_URL: http://localhost:3000
+    depends_on:
+      - admin-service
+      - farmer-service
+      - officer-service
+      - supplier-service
+    ports:
+      - "8085:8085"
+
+  agri-ui:
+    build:
+      context: ./agri-ui
+      dockerfile: Dockerfile
+      args:
+        NEXT_PUBLIC_API_GATEWAY_URL: ${NEXT_PUBLIC_API_GATEWAY_URL:-http://localhost:8085}
+    depends_on:
+      - api-gateway
+    ports:
+      - "3000:3000"
