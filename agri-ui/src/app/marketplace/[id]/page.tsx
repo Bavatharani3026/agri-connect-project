@@ -16,6 +16,7 @@ interface CropDetail {
   harvest_date: string | null;
   location: string;
   description: string | null;
+  image_url: string | null;
 }
 
 interface FarmerContact {
@@ -134,6 +135,7 @@ export default function CropDetailPage() {
 
         {/* Crop & Farmer Contact Info */}
         <div className="bg-white rounded-2xl shadow-sm border border-gray-200 p-7">
+          {crop.image_url && <img src={crop.image_url} alt={crop.crop_name} className="mb-6 h-56 w-full rounded-2xl object-cover" />}
           <div className="flex items-start justify-between gap-4 mb-3">
             <div>
               <h1 className="text-2xl font-bold text-gray-800">{crop.crop_name}</h1>
