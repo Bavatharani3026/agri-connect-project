@@ -80,8 +80,9 @@ const createServiceProxy = (target, name) =>
 
 // Auth verification middleware for protected service routes
 const authenticateUser = async (req, res, next) => {
-  // Allow health check without auth
+  // Allow health check and public marketplace browsing without auth
   if (req.path === '/health') return next();
+  if (req.method === 'GET' && req.path.startsWith('/marketplace')) return next();
 
   const authHeader = req.headers.authorization;
   if (!authHeader || !authHeader.startsWith('Bearer ')) {

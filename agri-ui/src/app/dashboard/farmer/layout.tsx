@@ -14,8 +14,10 @@ interface User {
 const navItems = [
   { href: '/dashboard/farmer', label: 'Profile Settings', icon: '👤' },
   { href: '/dashboard/farmer/supply-requests', label: 'Supply Requests', icon: '📦' },
-  { href: '/dashboard/farmer/orders', label: 'My Orders', icon: '🛒' },
+  { href: '/dashboard/farmer/orders', label: 'Supplier Orders', icon: '🛒' },
   { href: '/dashboard/farmer/crop-listings', label: 'Crop Listings', icon: '🌾' },
+  { href: '/dashboard/farmer/marketplace-orders', label: 'Marketplace Orders', icon: '🛍️' },
+  { href: '/dashboard/farmer/personal-orders', label: 'Personal Orders', icon: '🧾' },
 ];
 
 export default function FarmerLayout({ children }: { children: React.ReactNode }) {

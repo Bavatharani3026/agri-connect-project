@@ -497,6 +497,240 @@ app.MapDelete("/api/farmers/crop-listings/{id}", async (string id, HttpContext c
     return Results.Ok(new { success = true });
 });
 
+// ----------------------------------------------------------------
+// Public Marketplace endpoints
+// ----------------------------------------------------------------
+app.MapGet("/api/farmers/marketplace", async (IHttpClientFactory factory) =>
+{
+    var http = factory.CreateClient();
+    var req = new HttpRequestMessage(HttpMethod.Get,
+        $"{supabaseUrl}/rest/v1/crop_listings?status=eq.available&order=created_at.desc&select=*");
+    req.Headers.Add("apikey", serviceRoleKey);
+    req.Headers.Add("Authorization", $"Bearer {serviceRoleKey}");
+
+    var resp = await http.SendAsync(req);
+    var body = await resp.Content.ReadAsStringAsync();
+    if (!resp.IsSuccessStatusCode)
+        return Results.Json(new { success = false, message = $"Database error: {body}" }, statusCode: (int)resp.StatusCode);
+
+    var items = JsonSerializer.Deserialize<CropListing[]>(body, jsonOpts);
+    return Results.Ok(new { success = true, crops = items ?? [] });
+});
+
+app.MapGet("/api/farmers/marketplace/{id}", async (string id, IHttpClientFactory factory) =>
+{
+    var http = factory.CreateClient();
+    var req = new HttpRequestMessage(HttpMethod.Get,
+        $"{supabaseUrl}/rest/v1/crop_listings?id=eq.{id}&select=*");
+    req.Headers.Add("apikey", serviceRoleKey);
+    req.Headers.Add("Authorization", $"Bearer {serviceRoleKey}");
+
+    var resp = await http.SendAsync(req);
+    var body = await resp.Content.ReadAsStringAsync();
+    if (!resp.IsSuccessStatusCode)
+        return Results.Json(new { success = false, message = $"Database error: {body}" }, statusCode: (int)resp.StatusCode);
+
+    var crops = JsonSerializer.Deserialize<CropListing[]>(body, jsonOpts);
+    var crop = crops?.FirstOrDefault();
+    if (crop is null)
+        return Results.NotFound(new { success = false, message = "Crop not found" });
+
+    // Fetch farmer_profile to get user_id & farm_name
+    string? farmName = null;
+    string? farmerUserId = null;
+    if (!string.IsNullOrEmpty(crop.FarmerId))
+    {
+        var fpReq = new HttpRequestMessage(HttpMethod.Get,
+            $"{supabaseUrl}/rest/v1/farmer_profiles?id=eq.{crop.FarmerId}&select=user_id,farm_name,farm_location");
+        fpReq.Headers.Add("apikey", serviceRoleKey);
+        fpReq.Headers.Add("Authorization", $"Bearer {serviceRoleKey}");
+        var fpResp = await http.SendAsync(fpReq);
+        if (fpResp.IsSuccessStatusCode)
+        {
+            var fps = JsonSerializer.Deserialize<FarmerProfile[]>(await fpResp.Content.ReadAsStringAsync(), jsonOpts);
+            var fp = fps?.FirstOrDefault();
+            farmName = fp?.FarmName;
+            farmerUserId = fp?.UserId;
+        }
+    }
+
+    // Fetch farmer contact from Admin Service
+    string? farmerName = null;
+    string? farmerPhone = null;
+    string? farmerEmail = null;
+    if (!string.IsNullOrEmpty(farmerUserId))
+    {
+        try
+        {
+            var adminUrl = Environment.GetEnvironmentVariable("ADMIN_SERVICE_URL") ?? "http://localhost:5001";
+            var cResp = await http.GetAsync($"{adminUrl}/api/auth/user-contact/{farmerUserId}");
+            if (cResp.IsSuccessStatusCode)
+            {
+                var contact = JsonSerializer.Deserialize<UserContact>(await cResp.Content.ReadAsStringAsync(), jsonOpts);
+                farmerName = contact?.FullName;
+                farmerPhone = contact?.Phone;
+                farmerEmail = contact?.Email;
+            }
+        }
+        catch { }
+    }
+
+    return Results.Ok(new
+    {
+        success = true,
+        crop,
+        farmer = new
+        {
+            farm_name = farmName,
+            full_name = farmerName,
+            phone = farmerPhone,
+            email = farmerEmail
+        }
+    });
+});
+
+// ----------------------------------------------------------------
+// Marketplace Orders endpoints
+// ----------------------------------------------------------------
+app.MapPost("/api/farmers/marketplace/orders", async (HttpContext ctx, IHttpClientFactory factory) =>
+{
+    var userId = ctx.Request.Headers["x-user-id"].FirstOrDefault();
+    if (string.IsNullOrWhiteSpace(userId))
+        return Results.Json(new { success = false, message = "Please login to place an order" }, statusCode: 401);
+
+    var input = await JsonSerializer.DeserializeAsync<MarketplaceOrderInput>(ctx.Request.Body, jsonOpts);
+    if (input is null || string.IsNullOrWhiteSpace(input.CropListingId) || string.IsNullOrWhiteSpace(input.DeliveryAddress) || string.IsNullOrWhiteSpace(input.ContactNumber))
+        return Results.BadRequest(new { success = false, message = "crop_listing_id, delivery_address, and contact_number are required" });
+
+    var http = factory.CreateClient();
+
+    // Fetch crop listing for price_per_unit and quantity_unit
+    var cReq = new HttpRequestMessage(HttpMethod.Get,
+        $"{supabaseUrl}/rest/v1/crop_listings?id=eq.{input.CropListingId}&select=*");
+    cReq.Headers.Add("apikey", serviceRoleKey);
+    cReq.Headers.Add("Authorization", $"Bearer {serviceRoleKey}");
+
+    var cResp = await http.SendAsync(cReq);
+    var crops = JsonSerializer.Deserialize<CropListing[]>(await cResp.Content.ReadAsStringAsync(), jsonOpts);
+    var crop = crops?.FirstOrDefault();
+    if (crop is null)
+        return Results.Json(new { success = false, message = "Crop listing not found" }, statusCode: 404);
+
+    var payload = JsonSerializer.Serialize(new
+    {
+        buyer_id = userId,
+        crop_listing_id = crop.Id,
+        quantity = input.Quantity,
+        quantity_unit = crop.QuantityUnit,
+        price_per_unit = crop.PricePerUnit,
+        delivery_address = input.DeliveryAddress,
+        contact_number = input.ContactNumber,
+        contact_message = input.ContactMessage,
+        status = "pending"
+    });
+
+    var req = new HttpRequestMessage(HttpMethod.Post, $"{supabaseUrl}/rest/v1/marketplace_orders")
+    {
+        Content = new StringContent(payload, Encoding.UTF8, "application/json")
+    };
+    req.Headers.Add("apikey", serviceRoleKey);
+    req.Headers.Add("Authorization", $"Bearer {serviceRoleKey}");
+    req.Headers.Add("Prefer", "return=representation");
+
+    var resp = await http.SendAsync(req);
+    var body = await resp.Content.ReadAsStringAsync();
+    if (!resp.IsSuccessStatusCode)
+        return Results.Json(new { success = false, message = $"Failed to place order: {body}" }, statusCode: (int)resp.StatusCode);
+
+    var created = JsonSerializer.Deserialize<MarketplaceOrder[]>(body, jsonOpts);
+    return Results.Ok(new { success = true, order = created?.FirstOrDefault() });
+});
+
+app.MapGet("/api/farmers/my-marketplace-orders", async (HttpContext ctx, IHttpClientFactory factory) =>
+{
+    var userId = ctx.Request.Headers["x-user-id"].FirstOrDefault();
+    if (string.IsNullOrWhiteSpace(userId))
+        return Results.Json(new { success = false, message = "Missing authenticated user ID" }, statusCode: 401);
+
+    var http = factory.CreateClient();
+    var req = new HttpRequestMessage(HttpMethod.Get,
+        $"{supabaseUrl}/rest/v1/marketplace_orders?buyer_id=eq.{userId}&order=created_at.desc&select=*,crop_listings(crop_name,location)");
+    req.Headers.Add("apikey", serviceRoleKey);
+    req.Headers.Add("Authorization", $"Bearer {serviceRoleKey}");
+
+    var resp = await http.SendAsync(req);
+    var body = await resp.Content.ReadAsStringAsync();
+    if (!resp.IsSuccessStatusCode)
+        return Results.Json(new { success = false, message = $"Database error: {body}" }, statusCode: (int)resp.StatusCode);
+
+    var orders = JsonSerializer.Deserialize<MarketplaceOrder[]>(body, jsonOpts);
+    return Results.Ok(new { success = true, orders = orders ?? [] });
+});
+
+app.MapGet("/api/farmers/incoming-marketplace-orders", async (HttpContext ctx, IHttpClientFactory factory) =>
+{
+    var userId = ctx.Request.Headers["x-user-id"].FirstOrDefault();
+    if (string.IsNullOrWhiteSpace(userId))
+        return Results.Json(new { success = false, message = "Missing authenticated user ID" }, statusCode: 401);
+
+    var http = factory.CreateClient();
+    var (farmerId, err) = await GetOrCreateFarmerIdAsync(http, userId);
+    if (farmerId is null)
+        return Results.Json(new { success = false, message = $"Farmer profile error: {err}" }, statusCode: 500);
+
+    // Get this farmer's crop_listing IDs
+    var cReq = new HttpRequestMessage(HttpMethod.Get,
+        $"{supabaseUrl}/rest/v1/crop_listings?farmer_id=eq.{farmerId}&select=id");
+    cReq.Headers.Add("apikey", serviceRoleKey);
+    cReq.Headers.Add("Authorization", $"Bearer {serviceRoleKey}");
+
+    var cResp = await http.SendAsync(cReq);
+    var listings = JsonSerializer.Deserialize<CropListing[]>(await cResp.Content.ReadAsStringAsync(), jsonOpts);
+    if (listings is null || listings.Length == 0)
+        return Results.Ok(new { success = true, orders = Array.Empty<MarketplaceOrder>() });
+
+    var ids = string.Join(",", listings.Select(l => l.Id));
+    var oReq = new HttpRequestMessage(HttpMethod.Get,
+        $"{supabaseUrl}/rest/v1/marketplace_orders?crop_listing_id=in.({ids})&order=created_at.desc&select=*,crop_listings(crop_name,location)");
+    oReq.Headers.Add("apikey", serviceRoleKey);
+    oReq.Headers.Add("Authorization", $"Bearer {serviceRoleKey}");
+
+    var oResp = await http.SendAsync(oReq);
+    var body = await oResp.Content.ReadAsStringAsync();
+    if (!oResp.IsSuccessStatusCode)
+        return Results.Json(new { success = false, message = $"Database error: {body}" }, statusCode: (int)oResp.StatusCode);
+
+    var orders = JsonSerializer.Deserialize<MarketplaceOrder[]>(body, jsonOpts);
+    return Results.Ok(new { success = true, orders = orders ?? [] });
+});
+
+app.MapPost("/api/farmers/marketplace/orders/{id}/status", async (string id, HttpContext ctx, IHttpClientFactory factory) =>
+{
+    var input = await JsonSerializer.DeserializeAsync<StatusUpdateInput>(ctx.Request.Body, jsonOpts);
+    var status = input?.Status?.ToLowerInvariant();
+    var allowed = new[] { "pending", "accepted", "rejected", "completed", "cancelled" };
+    if (string.IsNullOrEmpty(status) || !Array.Exists(allowed, s => s == status))
+        return Results.BadRequest(new { success = false, message = "Invalid order status" });
+
+    var http = factory.CreateClient();
+    var req = new HttpRequestMessage(HttpMethod.Patch,
+        $"{supabaseUrl}/rest/v1/marketplace_orders?id=eq.{id}")
+    {
+        Content = new StringContent(JsonSerializer.Serialize(new { status }), Encoding.UTF8, "application/json")
+    };
+    req.Headers.Add("apikey", serviceRoleKey);
+    req.Headers.Add("Authorization", $"Bearer {serviceRoleKey}");
+    req.Headers.Add("Prefer", "return=representation");
+
+    var resp = await http.SendAsync(req);
+    var body = await resp.Content.ReadAsStringAsync();
+    if (!resp.IsSuccessStatusCode)
+        return Results.Json(new { success = false, message = $"Failed to update status: {body}" }, statusCode: (int)resp.StatusCode);
+
+    var updated = JsonSerializer.Deserialize<MarketplaceOrder[]>(body, jsonOpts);
+    return Results.Ok(new { success = true, order = updated?.FirstOrDefault() });
+});
+
 app.Run();
 
 // ----------------------------------------------------------------
@@ -579,3 +813,42 @@ class CropListing
 record StatusUpdateInput(
     [property: JsonPropertyName("status")] string? Status
 );
+
+class UserContact
+{
+    [JsonPropertyName("id")] public string? Id { get; set; }
+    [JsonPropertyName("full_name")] public string? FullName { get; set; }
+    [JsonPropertyName("email")] public string? Email { get; set; }
+    [JsonPropertyName("phone")] public string? Phone { get; set; }
+}
+
+record MarketplaceOrderInput(
+    [property: JsonPropertyName("crop_listing_id")] string? CropListingId,
+    [property: JsonPropertyName("quantity")] decimal Quantity,
+    [property: JsonPropertyName("delivery_address")] string? DeliveryAddress,
+    [property: JsonPropertyName("contact_number")] string? ContactNumber,
+    [property: JsonPropertyName("contact_message")] string? ContactMessage
+);
+
+class CropListingSummary
+{
+    [JsonPropertyName("crop_name")] public string? CropName { get; set; }
+    [JsonPropertyName("location")] public string? Location { get; set; }
+}
+
+class MarketplaceOrder
+{
+    [JsonPropertyName("id")] public string? Id { get; set; }
+    [JsonPropertyName("buyer_id")] public string? BuyerId { get; set; }
+    [JsonPropertyName("crop_listing_id")] public string? CropListingId { get; set; }
+    [JsonPropertyName("quantity")] public decimal Quantity { get; set; }
+    [JsonPropertyName("quantity_unit")] public string? QuantityUnit { get; set; }
+    [JsonPropertyName("price_per_unit")] public decimal PricePerUnit { get; set; }
+    [JsonPropertyName("total_amount")] public decimal? TotalAmount { get; set; }
+    [JsonPropertyName("delivery_address")] public string? DeliveryAddress { get; set; }
+    [JsonPropertyName("contact_number")] public string? ContactNumber { get; set; }
+    [JsonPropertyName("contact_message")] public string? ContactMessage { get; set; }
+    [JsonPropertyName("status")] public string? Status { get; set; }
+    [JsonPropertyName("created_at")] public string? CreatedAt { get; set; }
+    [JsonPropertyName("crop_listings")] public CropListingSummary? CropListings { get; set; }
+}

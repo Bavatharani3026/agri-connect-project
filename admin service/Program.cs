@@ -257,6 +257,31 @@ app.MapGet("/api/auth/verify", async (HttpContext ctx, IHttpClientFactory factor
     });
 });
 
+app.MapGet("/api/auth/user-contact/{id}", async (string id, IHttpClientFactory factory) =>
+{
+    var http = factory.CreateClient();
+    var userReq = new HttpRequestMessage(HttpMethod.Get,
+        $"{supabaseUrl}/rest/v1/platform_users?id=eq.{id}&select=id,full_name,email,phone");
+    userReq.Headers.Add("apikey", serviceRoleKey);
+    userReq.Headers.Add("Authorization", $"Bearer {serviceRoleKey}");
+
+    var userResp = await http.SendAsync(userReq);
+    if (!userResp.IsSuccessStatusCode)
+        return Results.NotFound();
+
+    var users = JsonSerializer.Deserialize<PlatformUser[]>(await userResp.Content.ReadAsStringAsync(), jsonOpts);
+    var u = users?.FirstOrDefault();
+    if (u is null) return Results.NotFound();
+
+    return Results.Ok(new
+    {
+        id = u.Id,
+        full_name = u.FullName,
+        email = u.Email,
+        phone = u.Phone
+    });
+});
+
 // ----------------------------------------------------------------
 // Register Handler
 // ----------------------------------------------------------------
